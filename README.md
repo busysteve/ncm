@@ -1,0 +1,97 @@
+# ncm
+
+A C++17 library for a next-concept model, built beside [`nnCUDA`](../nnCUDA). This tree is the multiscale codec, the concept generator, byte windows, presets, the two trainers, and checkpoints.
+
+The model follows the two-stage setup in Kumbong et al., Next-Concept Prediction (arXiv:2610.14162). Stage one trains a residual vector-quantized autoencoder. Stage two freezes it and trains a transformer to predict every code of the next level from the coarser reconstruction. This is not a port of that paper's training code. The widths below are library presets.
+
+Public headers live under `include/ncm/` and do not include CUDA, HIP, OpenCL, Metal, or SYCL headers. The `ncm` target links `nn`. That library is the CUDA tree [`nnCUDA`](../nnCUDA), the OpenCL tree [`nnCL`](../nnCL), the ROCm tree [`nnROCm`](../nnROCm), the Intel Arc tree [`nnArc`](../nnArc), or the Apple AGX tree [`nnAGX`](../nnAGX).
+
+## Requirements
+
+- C++17 and CMake 3.24 or newer
+- One backend checkout next to this tree:
+  - CUDA: `../nnCUDA`, plus the CUDA Toolkit and cuDNN that `nn` needs. `CMAKE_CUDA_ARCHITECTURES` defaults to `86`. If the default GCC is newer than 15, `./build.sh` uses `g++-15` when that compiler is installed.
+  - OpenCL: `../nnCL`, plus an OpenCL ICD and a GPU. Do not set `RUSTICL_ENABLE`.
+  - ROCm: `../nnROCm`, plus hipBLAS and rocBLAS. `CMAKE_HIP_ARCHITECTURES` defaults to `gfx1152`. The HIP compiler is `amdclang++`, not `hipcc`.
+  - Arc: `../nnArc`, plus Intel oneAPI DPC++ (`icpx`) and oneMKL SYCL BLAS. Kernels are JIT SPIR-V. There is no architecture flag. `./build.sh arc` exits if `icpx` is missing.
+  - AGX: `../nnAGX`, plus Apple Metal. `./build.sh agx` exits on a non-Apple host. The Mac needs Xcode or the Metal command-line tools.
+
+`./build.sh cuda` configures against `../nnCUDA`. `./build.sh opencl` configures against `../nnCL`. `./build.sh amd` configures against `../nnROCm`. `./build.sh arc` configures against `../nnArc`. `./build.sh agx` configures against `../nnAGX`. With no argument, `NN_SOURCE` is used when it is set; otherwise OpenCL is chosen when `../nnCL` is present and `nvcc` is not. A build directory configured for a different sibling is cleared first. `add_subdirectory(... EXCLUDE_FROM_ALL)` builds `nn` only as a dependency of `ncm`, so that project's tests are not part of `all`.
+
+```bash
+./build.sh cuda
+# or: ./build.sh opencl
+# or: ./build.sh amd
+# or: ./build.sh arc
+# or: ./build.sh agx
+```
+
+Pass the GPU architecture when the default cubin would not run. An RTX 2060 is `75`:
+
+```bash
+CMAKE_CUDA_ARCHITECTURES=75 ./build.sh cuda
+```
+
+The script configures `build/`, builds `ncm_tests`, `train_tiny`, and `generate`, then runs `ncm_tests` and `train_tiny`. To build one target after configuring:
+
+```bash
+cmake --build build -j --target ncm_tests
+./build/ncm_tests
+cmake --build build -j --target train_tiny
+./build/train_tiny
+cmake --build build -j --target generate
+./build/generate
+```
+
+`train_tiny` is the acceptance example. It trains `presets::tiny` for eight codec steps and eight generator steps, checks that both losses are finite, writes `ncm-tiny/codec.bin` and `ncm-tiny/model.bin`, and generates one sequence. It does not require the loss to fall. Run it from the repository root. `generate` loads that directory. Walkthroughs: [train_tiny](examples/train_tiny.md), [generate](examples/generate.md). Library details are in [USAGE.md](USAGE.md). Terms are in [docs/glossary.md](docs/glossary.md). The source layout is in [docs/code-structure.md](docs/code-structure.md). The codec step and one generator level are in [docs/architecture.md](docs/architecture.md).
+
+## Layout
+
+```
+include/ncm/hierarchy.hpp   code spans, resize, nearest code
+include/ncm/codec.hpp       residual VQ-VAE codec
+include/ncm/model.hpp       concept generator
+include/ncm/data.hpp        byte windows
+include/ncm/presets.hpp     tiny, small, base, AdamW groups
+include/ncm/train.hpp       learning-rate schedule and both trainers
+include/ncm/generate.hpp    bytes from token ids
+src/codec.cpp               quantize, straight-through step, codec checkpoint
+src/model.cpp               level forward, corruption, sample
+src/trunk.cpp               transformer blocks, final norm, optional head
+src/presets.cpp             preset configs and adamw_groups
+src/data.cpp                wrapped byte windows
+src/train.cpp               warmup/cosine schedule and the fit loops
+src/checkpoint.cpp          little-endian NCM1 file
+src/generate.cpp            bytes_from_ids
+examples/train_tiny.cpp     acceptance train and generate
+examples/generate.cpp       load ncm-tiny and sample
+tests/test_ncm.cpp          hierarchy, presets, steps, checkpoints, sample
+```
+
+## Two stages
+
+A byte is the token. The codec vocab is 256 for every preset. The encoder maps a window to a latent `z` of shape `(batch, seq_len, embed_dim)`. Each level has its own codebook and a length `ell_k`, with `ell_1 < … < ell_K = seq_len`. The level quantizes a downsampled residual, and the reconstruction operator repeats the chosen code back to length `seq_len`. Those repeats accumulate into `z_hat`. The residual is `z - z_hat`. Nested dropout keeps a sampled prefix of the levels. The codec loss is token cross-entropy at that cutoff, plus the commitment term, plus the codebook term.
+
+Stage two freezes the codec. The generator predicts every code of level `k` in one forward, conditioned on the resized reconstruction of the earlier levels. Levels do not attend to each other, so one forward and an immediate backward per level is the same update as one block-diagonal pass. Inside a level the attention is bidirectional. RoPE positions start again at each level. Conditioning codes are corrupted during training. The labels stay clean. Generation walks the levels from coarse to fine, samples every code in the level, then the codec decoder reads tokens from `z_hat`.
+
+Nearest-code search, the length resize, and the residual add run on the host. Embeddings, transformer blocks, the loss, and AdamW run in `nn`. Host search is `O(batch * positions * codebook_size * embed_dim)` per level. `presets::base` is a shape, not the example `./build.sh` runs.
+
+## Presets
+
+`ncm::presets::tiny`, `small`, and `base` return a codec config and a generator config. `vocab_size` defaults to 256 and must be at least 2. Commitment cost is 0.25. Level-weight alpha is 0, so each code position has an equal share of the generator loss. The decoder and the generator use RoPE and RMSNorm. The encoder uses learned absolute positions and LayerNorm. Bias is off. The activation is SwiGLU. Attention is bidirectional.
+
+| Preset | Seq | Embed | Codebook | Levels | Enc / dec | Codec heads | Codec `d_ff` | Nested dropout |
+|---|---:|---:|---:|---|---:|---:|---:|---:|
+| tiny | 32 | 64 | 64 | 4, 8, 16, 32 | 1 / 1 | 4 | 128 | 0.5 |
+| small | 128 | 256 | 512 | 8, 16, 32, 48, 64, 96, 128 | 2 / 2 | 8 | 512 | 0.3 |
+| base | 1024 | 384 | 4096 | 8, 16, 32, 64, 128, 192, 256, 384, 512, 768, 1024 | 4 / 2 | 6 | 1024 | 0.3 |
+
+| Preset | Layers | `d_model` | Heads | `d_ff` | Dropout | Corruption | RoPE theta | Codec parameters | Model parameters |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| tiny | 2 | 64 | 4 | 128 | 0 | 0.1 | 1e4 | 133696 | 86592 |
+| small | 6 | 256 | 8 | 512 | 0.1 | 0.1 | 1e4 | 3706624 | 4068352 |
+| base | 12 | 768 | 12 | 2048 | 0.1 | 0.05 | 1e5 | 28516992 | 88402944 |
+
+`train_tiny` prints these counts from `parameter_count`. Tiny and small generators have `d_model == embed_dim`, so they have no projection. Base projects 384 to 768. Float32 storage is four bytes per parameter: 0.53 MB and 0.35 MB for tiny, 14.83 MB and 16.27 MB for small, and 114.07 MB and 353.61 MB for base, codec then generator. Gradients are a second buffer of the same size. AdamW keeps a first and second moment on top of that, and those moments are not in the checkpoint.
+
+Released under [CC0](LICENSE).

@@ -1,0 +1,375 @@
+#include "ncm/data.hpp"
+#include "ncm/generate.hpp"
+#include "ncm/hierarchy.hpp"
+#include "ncm/presets.hpp"
+#include "ncm/train.hpp"
+
+#include "nn/context.hpp"
+
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <limits>
+#include <random>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+
+#define CHECK(cond)                                                                  \
+  do {                                                                               \
+    if (!(cond)) {                                                                   \
+      std::fprintf(stderr, "CHECK failed: %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+      std::exit(1);                                                                  \
+    }                                                                                \
+  } while (0)
+
+template <typename F>
+void check_invalid(F&& call, const char* message) {
+  try {
+    call();
+  } catch (const std::invalid_argument& error) {
+    CHECK(std::strcmp(error.what(), message) == 0);
+    return;
+  }
+  CHECK(false);
+}
+
+template <typename F>
+void check_runtime(F&& call, const char* message) {
+  try {
+    call();
+  } catch (const std::runtime_error& error) {
+    CHECK(std::strcmp(error.what(), message) == 0);
+    return;
+  }
+  CHECK(false);
+}
+
+bool same_bits(const std::vector<float>& left, const std::vector<float>& right) {
+  if (left.size() != right.size()) return false;
+  if (left.empty()) return true;
+  return std::memcmp(left.data(), right.data(), left.size() * sizeof(float)) == 0;
+}
+
+std::vector<std::vector<float>> take_params(const std::vector<nn::NamedParam>& params) {
+  std::vector<std::vector<float>> out;
+  out.reserve(params.size());
+  for (const nn::NamedParam& param : params) {
+    CHECK(param.value != nullptr);
+    out.push_back(param.value->to_host());
+  }
+  return out;
+}
+
+bool params_equal(const std::vector<std::vector<float>>& before, const std::vector<nn::NamedParam>& after) {
+  if (before.size() != after.size()) return false;
+  for (size_t i = 0; i < before.size(); ++i) {
+    if (after[i].value == nullptr || !same_bits(before[i], after[i].value->to_host())) return false;
+  }
+  return true;
+}
+
+bool params_changed(const std::vector<std::vector<float>>& before, const std::vector<nn::NamedParam>& after) {
+  return !params_equal(before, after);
+}
+
+ncm::CodecConfig valid_codec() {
+  ncm::CodecConfig config;
+  config.vocab_size = 32;
+  config.seq_len = 8;
+  config.embed_dim = 16;
+  config.codebook_size = 8;
+  config.levels = {2, 4, 8};
+  config.enc_layers = 1;
+  config.dec_layers = 1;
+  config.num_heads = 2;
+  config.d_ff = 32;
+  config.nested_dropout = 0.f;
+  return config;
+}
+
+ncm::ModelConfig valid_model() {
+  ncm::ModelConfig config;
+  config.codebook_size = 8;
+  config.seq_len = 8;
+  config.embed_dim = 16;
+  config.levels = {2, 4, 8};
+  config.d_model = 16;
+  config.num_layers = 1;
+  config.num_heads = 2;
+  config.d_ff = 32;
+  config.corruption = 0.f;
+  config.alpha = 0.f;
+  return config;
+}
+
+nn::IndexTensor make_tokens(nn::Context& ctx, int batch, int seq, int vocab) {
+  nn::IndexTensor tokens(ctx, {batch, seq});
+  std::vector<int64_t> host(static_cast<size_t>(batch) * static_cast<size_t>(seq));
+  for (int i = 0; i < batch * seq; ++i) host[static_cast<size_t>(i)] = i % vocab;
+  tokens.copy_from_host(host.data(), static_cast<int64_t>(host.size()));
+  ctx.synchronize();
+  return tokens;
+}
+
+void check_partition(int seq, int ell) {
+  std::vector<int> seen(static_cast<size_t>(seq), -1);
+  for (int code = 0; code < ell; ++code) {
+    int begin = 0;
+    int end = 0;
+    ncm::token_span(code, seq, ell, begin, end);
+    CHECK(end > begin);
+    CHECK(begin >= 0 && end <= seq);
+    for (int token = begin; token < end; ++token) {
+      CHECK(seen[static_cast<size_t>(token)] == -1);
+      CHECK(ncm::code_at(token, seq, ell) == code);
+      seen[static_cast<size_t>(token)] = code;
+    }
+  }
+  for (int token = 0; token < seq; ++token) CHECK(seen[static_cast<size_t>(token)] >= 0);
+}
+
+void check_adjoint(int batch, int seq, int ell, int dim) {
+  std::mt19937 rng(1);
+  std::uniform_int_distribution<int> bits(-3, 3);
+  std::vector<float> codes(static_cast<size_t>(batch) * static_cast<size_t>(ell) * static_cast<size_t>(dim));
+  std::vector<float> grad(static_cast<size_t>(batch) * static_cast<size_t>(seq) * static_cast<size_t>(dim));
+  for (float& value : codes) value = static_cast<float>(bits(rng));
+  for (float& value : grad) value = static_cast<float>(bits(rng));
+  std::vector<float> up(grad.size());
+  std::vector<float> adj(codes.size());
+  ncm::upsample(codes.data(), batch, ell, dim, seq, up.data());
+  ncm::upsample_adjoint(grad.data(), batch, seq, dim, ell, adj.data());
+  double left = 0.0;
+  double right = 0.0;
+  for (size_t i = 0; i < up.size(); ++i) left += static_cast<double>(up[i]) * grad[i];
+  for (size_t i = 0; i < codes.size(); ++i) right += static_cast<double>(codes[i]) * adj[i];
+  CHECK(left == right);
+  std::vector<float> back(codes.size());
+  ncm::downsample(up.data(), batch, seq, dim, ell, back.data());
+  CHECK(same_bits(back, codes));
+}
+
+void test_hierarchy() {
+  check_partition(8, 1);
+  check_partition(8, 3);
+  check_partition(8, 8);
+  check_partition(7, 5);
+  check_partition(32, 4);
+  check_partition(1024, 768);
+  check_adjoint(1, 8, 3, 2);
+  check_adjoint(2, 8, 4, 4);
+  check_adjoint(2, 32, 8, 3);
+
+  const std::vector<int> levels = {2, 4, 8};
+  const std::vector<float> equal_code = ncm::level_weights(levels, 0.f);
+  const std::vector<float> equal_level = ncm::level_weights(levels, 1.f);
+  CHECK(equal_code.size() == 3 && equal_level.size() == 3);
+  double code_mass = 0.0;
+  double level_mass = 0.0;
+  for (size_t i = 0; i < levels.size(); ++i) {
+    CHECK(std::fabs(equal_code[i] - equal_code[0]) < 1e-6f);
+    code_mass += static_cast<double>(equal_code[i]) * levels[i];
+    level_mass += static_cast<double>(equal_level[i]) * levels[i];
+    CHECK(std::fabs(equal_level[i] * static_cast<float>(levels[i]) - (1.f / 3.f)) < 1e-6f);
+  }
+  CHECK(std::fabs(code_mass - 1.0) < 1e-5);
+  CHECK(std::fabs(level_mass - 1.0) < 1e-5);
+
+  std::vector<float> row = {1.f, 0.f};
+  check_invalid([&] { ncm::gather_rows(row.data(), std::vector<int64_t>{-1}.data(), 1, 1, 2, row.data()); }, "code");
+}
+
+void test_validate() {
+  check_invalid([] { ncm::presets::tiny(1); }, "vocab_size");
+  const ncm::Spec tiny = ncm::presets::tiny();
+  CHECK(tiny.codec.seq_len == 32);
+  CHECK(tiny.codec.embed_dim == 64);
+  CHECK(tiny.codec.codebook_size == 64);
+  CHECK(tiny.codec.levels == std::vector<int>({4, 8, 16, 32}));
+  CHECK(tiny.codec.enc_layers == 1 && tiny.codec.dec_layers == 1);
+  CHECK(tiny.codec.nested_dropout == 0.5f);
+  CHECK(tiny.model.d_model == 64 && tiny.model.num_layers == 2 && tiny.model.corruption == 0.1f);
+  const ncm::Spec small = ncm::presets::small();
+  CHECK(small.codec.seq_len == 128 && small.model.num_layers == 6 && small.codec.nested_dropout == 0.3f);
+  const ncm::Spec base = ncm::presets::base();
+  CHECK(base.codec.seq_len == 1024 && base.codec.embed_dim == 384 && base.model.d_model == 768);
+  CHECK(base.model.num_layers == 12 && base.model.corruption == 0.05f && base.model.rope_theta == 100000.f);
+
+  ncm::CodecConfig codec = valid_codec();
+  ncm::validate(codec);
+  codec.vocab_size = 1;
+  check_invalid([&] { ncm::validate(codec); }, "vocab_size");
+  codec = valid_codec();
+  codec.seq_len = 0;
+  check_invalid([&] { ncm::validate(codec); }, "seq_len");
+  codec = valid_codec();
+  codec.embed_dim = 0;
+  check_invalid([&] { ncm::validate(codec); }, "embed_dim");
+  codec = valid_codec();
+  codec.codebook_size = 1;
+  check_invalid([&] { ncm::validate(codec); }, "codebook_size");
+  codec = valid_codec();
+  codec.levels = {2, 4};
+  check_invalid([&] { ncm::validate(codec); }, "levels");
+  codec = valid_codec();
+  codec.num_heads = 16;
+  check_invalid([&] { ncm::validate(codec); }, "num_heads");
+  codec = valid_codec();
+  codec.d_ff = 0;
+  check_invalid([&] { ncm::validate(codec); }, "d_ff");
+  codec = valid_codec();
+  codec.dropout = 1.f;
+  check_invalid([&] { ncm::validate(codec); }, "dropout");
+  codec = valid_codec();
+  codec.commitment_cost = -1.f;
+  check_invalid([&] { ncm::validate(codec); }, "commitment_cost");
+  codec = valid_codec();
+  codec.nested_dropout = 1.1f;
+  check_invalid([&] { ncm::validate(codec); }, "nested_dropout");
+  codec = valid_codec();
+  codec.rope_theta = 0.f;
+  check_invalid([&] { ncm::validate(codec); }, "rope_theta");
+  codec = valid_codec();
+  codec.rms_eps = 0.f;
+  check_invalid([&] { ncm::validate(codec); }, "rms_eps");
+  codec = valid_codec();
+  codec.enc_layers = -1;
+  check_invalid([&] { ncm::validate(codec); }, "layers");
+
+  ncm::ModelConfig model = valid_model();
+  ncm::validate(model);
+  ncm::require_pair(valid_codec(), model);
+  model.d_model = 0;
+  check_invalid([&] { ncm::validate(model); }, "d_model");
+  model = valid_model();
+  model.num_layers = -1;
+  check_invalid([&] { ncm::validate(model); }, "num_layers");
+  model = valid_model();
+  model.corruption = 1.1f;
+  check_invalid([&] { ncm::validate(model); }, "corruption");
+  model = valid_model();
+  model.alpha = std::numeric_limits<float>::infinity();
+  check_invalid([&] { ncm::validate(model); }, "alpha");
+  model = valid_model();
+  model.seq_len = 4;
+  check_invalid([&] { ncm::require_pair(valid_codec(), model); }, "codec");
+  check_invalid([] { ncm::adamw_groups({}, -1.f); }, "weight_decay");
+
+  ncm::TrainConfig train;
+  train.learning_rate = 3e-4f;
+  train.min_lr = 3e-5f;
+  train.max_steps = 100;
+  train.warmup_steps = 10;
+  CHECK(ncm::learning_rate_at(train, 10) == train.learning_rate);
+  CHECK(ncm::learning_rate_at(train, 100) == train.min_lr);
+
+  CHECK(ncm::bytes_from_ids({65, 66}) == "AB");
+  check_invalid([] { ncm::bytes_from_ids({256}); }, "byte");
+  check_invalid([] { ncm::bytes_from_ids({-1}); }, "byte");
+  check_invalid([] { ncm::Corpus(""); }, "text");
+}
+
+void test_modules(nn::Context& ctx) {
+  ncm::Corpus corpus("ab");
+  std::mt19937 data_rng(1);
+  nn::IndexTensor batch = corpus.batch(ctx, 2, 4, data_rng);
+  CHECK(batch.shape().size() == 2 && batch.shape()[0] == 2 && batch.shape()[1] == 4);
+  for (int64_t id : batch.to_host()) CHECK(id == 'a' || id == 'b');
+
+  ncm::Codec first(ctx, valid_codec(), 7);
+  ncm::Codec second(ctx, valid_codec(), 7);
+  ncm::Codec other(ctx, valid_codec(), 8);
+  const std::vector<std::vector<float>> first_params = take_params(first.parameters());
+  CHECK(params_equal(first_params, second.parameters()));
+  CHECK(params_changed(first_params, other.parameters()));
+
+  const std::filesystem::path dir = std::filesystem::temp_directory_path() / "ncm-tests";
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir);
+  const std::filesystem::path codec_path = dir / "codec.bin";
+  first.save(codec_path);
+  ncm::Codec loaded = ncm::Codec::load(ctx, codec_path);
+  CHECK(params_equal(first_params, loaded.parameters()));
+  check_runtime([&] { ncm::ConceptModel::load(ctx, codec_path); }, "checkpoint");
+
+  nn::IndexTensor tokens = make_tokens(ctx, 2, 8, 32);
+  const std::vector<std::vector<int64_t>> codes = first.encode(tokens);
+  CHECK(codes.size() == 3);
+  CHECK(codes[0].size() == 4 && codes[1].size() == 8 && codes[2].size() == 16);
+  for (const std::vector<int64_t>& level : codes) {
+    for (int64_t id : level) CHECK(id >= 0 && id < 8);
+  }
+
+  std::mt19937 rng(3);
+  first.zero_grad();
+  const ncm::CodecStep step = first.step(tokens, rng, 1.f, true);
+  CHECK(std::isfinite(step.loss) && std::isfinite(step.recon) && std::isfinite(step.vq));
+  CHECK(step.loss == step.recon + step.vq);
+  CHECK(step.cutoff == 3);
+  nn::AdamW opt(ncm::adamw_groups(first.parameters(), 0.f), 0.1f, 0.9f, 0.95f, 1e-8f);
+  opt.step();
+  CHECK(params_changed(first_params, first.parameters()));
+
+  ncm::ConceptModel model_a(ctx, valid_model(), 4);
+  ncm::ConceptModel model_b(ctx, valid_model(), 4);
+  const std::vector<std::vector<float>> model_params = take_params(model_a.parameters());
+  CHECK(params_equal(model_params, model_b.parameters()));
+  const std::filesystem::path model_path = dir / "model.bin";
+  model_a.save(model_path);
+  ncm::ConceptModel model_loaded = ncm::ConceptModel::load(ctx, model_path);
+  CHECK(params_equal(model_params, model_loaded.parameters()));
+  check_runtime([&] { ncm::Codec::load(ctx, model_path); }, "checkpoint");
+
+  ncm::Codec codec(ctx, valid_codec(), 5);
+  codec.eval();
+  model_a.zero_grad();
+  std::mt19937 model_rng(9);
+  const ncm::ModelStep model_step = model_a.step(tokens, codec, model_rng, 1.f, true);
+  CHECK(std::isfinite(model_step.loss));
+  nn::AdamW model_opt(ncm::adamw_groups(model_a.parameters(), 0.f), 0.1f, 0.9f, 0.95f, 1e-8f);
+  model_opt.step();
+  CHECK(params_changed(model_params, model_a.parameters()));
+
+  ncm::SampleConfig sample;
+  sample.batch_size = 2;
+  sample.temperature = 0.f;
+  std::mt19937 sample_rng(2);
+  const std::vector<int64_t> ids = model_a.sample(codec, sample, sample_rng);
+  CHECK(ids.size() == 16);
+  for (int64_t id : ids) CHECK(id >= 0 && id < 32);
+  sample.temperature = 0.7f;
+  sample.top_k = 4;
+  const std::vector<int64_t> sampled = model_a.sample(codec, sample, sample_rng);
+  CHECK(sampled.size() == 16);
+  for (int64_t id : sampled) CHECK(id >= 0 && id < 32);
+  sample.top_k = -1;
+  check_invalid([&] { model_a.sample(codec, sample, sample_rng); }, "top_k");
+
+  std::filesystem::remove_all(dir);
+  std::printf("codec_step %.6f model_step %.6f\n", step.loss, model_step.loss);
+}
+
+}  // namespace
+
+int main() {
+  try {
+    test_hierarchy();
+    test_validate();
+    nn::Context ctx;
+#ifdef NCM_NN_ACTIVATION_DTYPE
+    ctx.set_activation_dtype(nn::DType::Float32);
+#endif
+    test_modules(ctx);
+  } catch (const std::exception& error) {
+    std::fprintf(stderr, "ncm_tests: %s\n", error.what());
+    return 1;
+  }
+  std::printf("ok\n");
+  return 0;
+}
