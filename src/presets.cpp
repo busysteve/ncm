@@ -116,6 +116,13 @@ Spec base(int vocab_size) {
                    12, 768, 12, 2048, 0.1f, 100000.f, 0.05f, 0.3f);
 }
 
+Spec named(const std::string& name, int vocab_size) {
+  if (name == "tiny") return tiny(vocab_size);
+  if (name == "small") return small(vocab_size);
+  if (name == "base") return base(vocab_size);
+  throw std::invalid_argument("preset");
+}
+
 }  // namespace presets
 
 int64_t parameter_count(const std::vector<nn::NamedParam>& params) {

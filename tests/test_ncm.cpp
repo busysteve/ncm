@@ -1,4 +1,5 @@
 #include "ncm/data.hpp"
+#include "ncm/dialogue.hpp"
 #include "ncm/generate.hpp"
 #include "ncm/hierarchy.hpp"
 #include "ncm/presets.hpp"
@@ -12,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <limits>
 #include <random>
 #include <stdexcept>
@@ -185,6 +187,74 @@ void test_hierarchy() {
   check_invalid([&] { ncm::gather_rows(row.data(), std::vector<int64_t>{-1}.data(), 1, 1, 2, row.data()); }, "code");
 }
 
+void test_dialogue() {
+  const ncm::Dialogue turns = ncm::parse_dialogue(
+      R"([{"user":"What is the harbor bell for?","assistant":"It marks the hour."},{"messages":[{"role":"system","content":"Be brief."},{"role":"user","content":"Who rings it?"},{"role":"assistant","content":"The keeper."}]}])");
+  CHECK(turns.turns.size() == 2);
+  CHECK(turns.turns[0].user == "What is the harbor bell for?");
+  CHECK(turns.turns[1].assistant == "The keeper.");
+  CHECK(ncm::dialogue_text(turns) ==
+        "User: What is the harbor bell for?\n"
+        "Assistant: It marks the hour.\n"
+        "User: Who rings it?\n"
+        "Assistant: The keeper.\n");
+
+  const ncm::Dialogue share = ncm::parse_dialogue(
+      R"({"conversations":[{"from":"human","value":"Hi"},{"from":"gpt","value":"Hello"}]})");
+  CHECK(share.turns.size() == 1 && share.turns[0].assistant == "Hello");
+
+  const ncm::Dialogue mixed = ncm::parse_dialogue(
+      "{\"text\":\"The morning after\"}\n{\"user\":\"A\",\"assistant\":\"B\"}");
+  CHECK(mixed.prose == "The morning after");
+  CHECK(mixed.turns.size() == 1);
+  CHECK(ncm::dialogue_text(mixed) == "The morning after\nUser: A\nAssistant: B\n");
+
+  const ncm::Dialogue wrapped = ncm::parse_dialogue(R"({"exchanges":[{"user":"A","assistant":"B"}]})");
+  CHECK(wrapped.turns.size() == 1 && wrapped.turns[0].user == "A");
+  const ncm::Dialogue data = ncm::parse_dialogue(R"({"data":[{"user":"A","assistant":"B"}]})");
+  CHECK(data.turns.size() == 1);
+
+  const ncm::Dialogue escaped = ncm::parse_dialogue(R"({"user":"caf\u00e9","assistant":"ok"})");
+  CHECK(escaped.turns[0].user == "caf\xC3\xA9");
+  const ncm::Dialogue newline = ncm::parse_dialogue(R"({"user":"a\nb","assistant":"c"})");
+  CHECK(newline.turns[0].user == "a\nb");
+
+  check_invalid([] { ncm::parse_dialogue(""); }, "json");
+  check_invalid([] { ncm::parse_dialogue("{"); }, "json");
+  check_invalid([] { ncm::parse_dialogue("[]"); }, "json");
+  check_invalid([] { ncm::parse_dialogue(R"({"user":"A"})"); }, "json");
+  check_invalid([] { ncm::parse_dialogue(R"({"messages":[{"role":"system","content":"x"}]})"); }, "json");
+  check_invalid([] { ncm::dialogue_text(ncm::Dialogue{}); }, "text");
+
+  const std::filesystem::path path = std::filesystem::temp_directory_path() / "ncm-dialogue.json";
+  {
+    std::ofstream out(path, std::ios::binary);
+    CHECK(static_cast<bool>(out));
+    out << R"({"user":"A","assistant":"B"})";
+  }
+  const ncm::Dialogue loaded = ncm::load_dialogue(path);
+  CHECK(loaded.turns.size() == 1 && loaded.turns[0].assistant == "B");
+  std::filesystem::remove(path);
+  check_invalid([&] { ncm::load_dialogue(path); }, "json");
+
+  CHECK(ncm::presets::named("tiny").codec.seq_len == 32);
+  CHECK(ncm::presets::named("small").model.num_layers == 6);
+  CHECK(ncm::presets::named("base").codec.seq_len == 1024);
+  check_invalid([] { ncm::presets::named("chat"); }, "preset");
+
+  CHECK(ncm::reply_room(32) == 8);
+  CHECK(ncm::reply_room(128) == 32);
+  CHECK(ncm::reply_room(1024) == 256);
+  CHECK(ncm::reply_room(8) == 2);
+  check_invalid([] { ncm::reply_room(1); }, "seq_len");
+  CHECK(ncm::continuation("PROMPT hello\nUser: next", 6, false) == " hello");
+  const std::string with_nul("ab\0cd", 5);
+  CHECK(ncm::continuation(with_nul, 1, true) == "b");
+  CHECK(ncm::continuation("ab\nUser: c", 1, true) == "b\nUser: c");
+  CHECK(ncm::continuation("ab\n", 1, true) == "b");
+  check_invalid([] { ncm::continuation("ab", 3, true); }, "seq_len");
+}
+
 void test_validate() {
   check_invalid([] { ncm::presets::tiny(1); }, "vocab_size");
   const ncm::Spec tiny = ncm::presets::tiny();
@@ -351,6 +421,26 @@ void test_modules(nn::Context& ctx) {
   sample.top_k = -1;
   check_invalid([&] { model_a.sample(codec, sample, sample_rng); }, "top_k");
 
+  ncm::SampleConfig prompted;
+  prompted.batch_size = 1;
+  prompted.temperature = 0.f;
+  const std::string prompt("\x01\x02\x03", 3);
+  std::mt19937 complete_rng(4);
+  const std::vector<int64_t> completed = model_a.complete(codec, prompt, prompted, complete_rng);
+  CHECK(completed.size() == 8);
+  for (int64_t id : completed) CHECK(id >= 0 && id < 32);
+  std::mt19937 complete_again(4);
+  CHECK(model_a.complete(codec, prompt, prompted, complete_again) == completed);
+  prompted.batch_size = 2;
+  check_invalid([&] { model_a.complete(codec, prompt, prompted, complete_rng); }, "batch");
+  prompted.batch_size = 1;
+  check_invalid([&] { model_a.complete(codec, "", prompted, complete_rng); }, "text");
+  check_invalid([&] { model_a.complete(codec, std::string(8, '\x01'), prompted, complete_rng); }, "seq_len");
+  check_invalid([&] { model_a.complete(codec, std::string(1, static_cast<char>(32)), prompted, complete_rng); },
+                "byte");
+  const std::string window = ncm::bytes_from_ids(completed);
+  CHECK(ncm::continuation(window, prompt.size(), true).size() == window.size() - prompt.size());
+
   std::filesystem::remove_all(dir);
   std::printf("codec_step %.6f model_step %.6f\n", step.loss, model_step.loss);
 }
@@ -360,6 +450,7 @@ void test_modules(nn::Context& ctx) {
 int main() {
   try {
     test_hierarchy();
+    test_dialogue();
     test_validate();
     nn::Context ctx;
 #ifdef NCM_NN_ACTIVATION_DTYPE

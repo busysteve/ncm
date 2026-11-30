@@ -57,3 +57,7 @@ sequenceDiagram
 The conditioning vector for level 0 is only the learned query. Later levels also see the upsampled codes from the coarser books. Those conditioning ids are corrupted. The labels passed to the loss are the clean ids from `encode`. RoPE positions are the positions inside the current level, because each forward has length `ell_k` and the trunk does not keep a cache across levels.
 
 `sample` uses the same loop without a loss. Temperature 0 takes the argmax code. A positive temperature draws from the softmax, optionally restricted to the top scores. After the last level, `Codec::decode` argmaxes the bytes from `z_hat`.
+
+## Prompted window
+
+`complete` fills the same window with a prefix locked in place. The prompt bytes occupy the start of the window, and the tail is a pad the encoder can see. `encode` produces a code for every level. A code whose token span ends at or before the prompt length is copied from that encoding. A code that also covers reply bytes is sampled, so the reply can start on a shared code. The decoder still reads the whole window. The reply is the suffix after the prompt.

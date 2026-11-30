@@ -32,7 +32,7 @@ Pass the GPU architecture when the default cubin would not run. An RTX 2060 is `
 CMAKE_CUDA_ARCHITECTURES=75 ./build.sh cuda
 ```
 
-The script configures `build/`, builds `ncm_tests`, `train_tiny`, and `generate`, then runs `ncm_tests` and `train_tiny`. To build one target after configuring:
+The script configures `build/`, builds `ncm_tests`, `train_tiny`, `generate`, `train_data`, `chat`, and `finetune`, then runs `ncm_tests` and `train_tiny`. To build one target after configuring:
 
 ```bash
 cmake --build build -j --target ncm_tests
@@ -41,9 +41,14 @@ cmake --build build -j --target train_tiny
 ./build/train_tiny
 cmake --build build -j --target generate
 ./build/generate
+cmake --build build -j --target train_data
+cmake --build build -j --target chat
+cmake --build build -j --target finetune
 ```
 
-`train_tiny` is the acceptance example. It trains `presets::tiny` for eight codec steps and eight generator steps, checks that both losses are finite, writes `ncm-tiny/codec.bin` and `ncm-tiny/model.bin`, and generates one sequence. It does not require the loss to fall. Run it from the repository root. `generate` loads that directory. Walkthroughs: [train_tiny](examples/train_tiny.md), [generate](examples/generate.md). Library details are in [USAGE.md](USAGE.md). Terms are in [docs/glossary.md](docs/glossary.md). The source layout is in [docs/code-structure.md](docs/code-structure.md). The codec step and one generator level are in [docs/architecture.md](docs/architecture.md).
+`train_tiny` is the acceptance example. It trains `presets::tiny` for eight codec steps and eight generator steps, checks that both losses are finite, writes `ncm-tiny/codec.bin` and `ncm-tiny/model.bin`, and generates one sequence. It does not require the loss to fall. Run it from the repository root. `generate` loads that directory. Walkthroughs: [train_tiny](examples/train_tiny.md), [generate](examples/generate.md).
+
+`train_data` trains both stages from a JSON dialogue file and writes `codec.bin` and `model.bin`. `chat` continues a `User:` / `Assistant:` transcript from that directory. `finetune` keeps training it on more JSON. Walkthroughs: [train_data](examples/train_data.md), [chat](examples/chat.md), [finetune](examples/finetune.md). Program and library details are in [USAGE.md](USAGE.md). Terms are in [docs/glossary.md](docs/glossary.md). The source layout is in [docs/code-structure.md](docs/code-structure.md). The codec step and one generator level are in [docs/architecture.md](docs/architecture.md).
 
 ## Layout
 
@@ -52,20 +57,26 @@ include/ncm/hierarchy.hpp   code spans, resize, nearest code
 include/ncm/codec.hpp       residual VQ-VAE codec
 include/ncm/model.hpp       concept generator
 include/ncm/data.hpp        byte windows
+include/ncm/dialogue.hpp    JSON exchanges and prose
 include/ncm/presets.hpp     tiny, small, base, AdamW groups
 include/ncm/train.hpp       learning-rate schedule and both trainers
-include/ncm/generate.hpp    bytes from token ids
+include/ncm/generate.hpp    bytes from token ids, reply suffix
 src/codec.cpp               quantize, straight-through step, codec checkpoint
-src/model.cpp               level forward, corruption, sample
+src/model.cpp               level forward, corruption, sample, prompted complete
 src/trunk.cpp               transformer blocks, final norm, optional head
 src/presets.cpp             preset configs and adamw_groups
 src/data.cpp                wrapped byte windows
+src/dialogue.cpp            JSON dialogue parser
 src/train.cpp               warmup/cosine schedule and the fit loops
 src/checkpoint.cpp          little-endian NCM1 file
-src/generate.cpp            bytes_from_ids
+src/generate.cpp            bytes_from_ids, continuation, reply room
 examples/train_tiny.cpp     acceptance train and generate
 examples/generate.cpp       load ncm-tiny and sample
-tests/test_ncm.cpp          hierarchy, presets, steps, checkpoints, sample
+examples/train_data.cpp     train both stages from JSON
+examples/chat.cpp           talk to a checkpoint
+examples/finetune.cpp       continue a checkpoint on more JSON
+examples/harbor.json        two short exchanges
+tests/test_ncm.cpp          hierarchy, presets, dialogue, steps, checkpoints, sample
 ```
 
 ## Two stages

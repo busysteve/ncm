@@ -63,6 +63,7 @@ add_library(ncm STATIC
   src/checkpoint.cpp
   src/codec.cpp
   src/data.cpp
+  src/dialogue.cpp
   src/generate.cpp
   src/model.cpp
   src/presets.cpp
@@ -87,13 +88,23 @@ target_link_libraries(train_tiny PRIVATE ncm)
 add_executable(generate examples/generate.cpp)
 target_link_libraries(generate PRIVATE ncm)
 
+add_executable(train_data examples/train_data.cpp)
+target_link_libraries(train_data PRIVATE ncm)
+
+add_executable(chat examples/chat.cpp)
+target_link_libraries(chat PRIVATE ncm)
+
+add_executable(finetune examples/finetune.cpp)
+target_link_libraries(finetune PRIVATE ncm)
+
 # nnROCm device code is linked by the HIP compiler. Host objects stay C++.
 # nnArc device code is linked with -fsycl.
+set(NCM_BINS ncm_tests train_tiny generate train_data chat finetune)
 if(NN_IS_ROCM)
-  set_target_properties(ncm_tests train_tiny generate PROPERTIES LINKER_LANGUAGE HIP)
+  set_target_properties(${NCM_BINS} PROPERTIES LINKER_LANGUAGE HIP)
 endif()
 if(NN_IS_ARC)
-  foreach(ncm_bin ncm_tests train_tiny generate)
+  foreach(ncm_bin ${NCM_BINS})
     target_compile_options(${ncm_bin} PRIVATE -fsycl)
     target_link_options(${ncm_bin} PRIVATE -fsycl)
   endforeach()

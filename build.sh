@@ -135,6 +135,6 @@ else
     -DCMAKE_CXX_COMPILER="$host_cxx" -DCMAKE_CUDA_HOST_COMPILER="$host_cxx"
 fi
 
-cmake --build build -j --target ncm_tests train_tiny generate
+cmake --build build -j --target ncm_tests train_tiny generate train_data chat finetune
 ./build/ncm_tests
 ./build/train_tiny

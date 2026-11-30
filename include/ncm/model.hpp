@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <memory>
 #include <random>
+#include <string>
 #include <vector>
 
 namespace ncm {
@@ -68,6 +69,13 @@ class ConceptModel {
 
   // Row-major token ids, batch_size * seq_len. Leaves this model and codec in eval.
   std::vector<int64_t> sample(Codec& codec, const SampleConfig& cfg, std::mt19937& rng);
+
+  // One window of seq_len token ids. prompt is a strict prefix of that window.
+  // A code whose token span ends at or before the prompt stays on the codec
+  // encoding of the prompt. A code that crosses that boundary is sampled.
+  // batch_size must be 1. Leaves this model and codec in eval.
+  std::vector<int64_t> complete(Codec& codec, const std::string& prompt, const SampleConfig& cfg,
+                                std::mt19937& rng);
 
   void save(const std::filesystem::path& path) const;
   static ConceptModel load(nn::Context& ctx, const std::filesystem::path& path);

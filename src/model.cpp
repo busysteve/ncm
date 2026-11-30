@@ -232,6 +232,52 @@ struct ConceptModel::Impl {
     return codec.decode(z_hat, batch);
   }
 
+  std::vector<int64_t> complete(Codec& codec, const std::string& prompt, const SampleConfig& cfg, std::mt19937& rng) {
+    require_pair(codec.config(), config);
+    check_sample(cfg, config.codebook_size);
+    if (cfg.batch_size != 1) throw std::invalid_argument("batch");
+    if (prompt.empty()) throw std::invalid_argument("text");
+    const int seq = config.seq_len;
+    if (prompt.size() >= static_cast<size_t>(seq)) throw std::invalid_argument("seq_len");
+    const int vocab = codec.config().vocab_size;
+    const int prompt_len = static_cast<int>(prompt.size());
+    std::vector<int64_t> window(static_cast<size_t>(seq), 32 < vocab ? 32 : 0);
+    for (int i = 0; i < prompt_len; ++i) {
+      const int byte = static_cast<unsigned char>(prompt[static_cast<size_t>(i)]);
+      if (byte >= vocab) throw std::invalid_argument("byte");
+      window[static_cast<size_t>(i)] = byte;
+    }
+    nn::IndexTensor tokens(*ctx, {1, seq});
+    upload_ids(tokens, window);
+    const std::vector<std::vector<int64_t>> locked = codec.encode(tokens);
+    const int levels = static_cast<int>(config.levels.size());
+    if (static_cast<int>(locked.size()) != levels) throw nn::Error("code");
+
+    std::vector<float> z_hat(static_cast<size_t>(checked_count(1, seq, config.embed_dim)), 0.f);
+    const std::vector<float> query_rows = query.to_host();
+    const int book = config.codebook_size;
+    for (int level = 0; level < levels; ++level) {
+      const int ell = config.levels[static_cast<size_t>(level)];
+      if (static_cast<int>(locked[static_cast<size_t>(level)].size()) != ell) throw nn::Error("code");
+      const std::vector<float> logits = forward_level(z_hat, 1, level, query_rows).to_host();
+      if (static_cast<int64_t>(logits.size()) != static_cast<int64_t>(ell) * book) throw nn::Error("logits");
+      std::vector<int64_t> ids(static_cast<size_t>(ell));
+      for (int code = 0; code < ell; ++code) {
+        int begin = 0;
+        int end = 0;
+        token_span(code, seq, ell, begin, end);
+        if (end <= prompt_len) {
+          ids[static_cast<size_t>(code)] = locked[static_cast<size_t>(level)][static_cast<size_t>(code)];
+        } else {
+          ids[static_cast<size_t>(code)] =
+              draw_code(logits.data() + static_cast<int64_t>(code) * book, book, cfg, rng);
+        }
+      }
+      codec.add_level(z_hat, level, ids.data(), 1);
+    }
+    return codec.decode(z_hat, 1);
+  }
+
   nn::Context* ctx = nullptr;
   ModelConfig config;
   nn::Tensor query;
@@ -272,6 +318,13 @@ std::vector<int64_t> ConceptModel::sample(Codec& codec, const SampleConfig& cfg,
   eval();
   codec.eval();
   return impl_->sample(codec, cfg, rng);
+}
+
+std::vector<int64_t> ConceptModel::complete(Codec& codec, const std::string& prompt, const SampleConfig& cfg,
+                                           std::mt19937& rng) {
+  eval();
+  codec.eval();
+  return impl_->complete(codec, prompt, cfg, rng);
 }
 
 void ConceptModel::save(const std::filesystem::path& path) const {

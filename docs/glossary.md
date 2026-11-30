@@ -18,6 +18,10 @@ The term `commitment_cost * mean((z - stopgrad(z_hat))^2)`. It trains the encode
 
 The probability that a conditioning code is replaced by a different row from the same book before it is written into `z_hat`. Labels are the codes from `encode` and are not replaced. `sample` does not corrupt.
 
+### Dialogue
+
+JSON turned into training bytes. An exchange renders as `User: ` + the user string + a newline + `Assistant: ` + the assistant string + a newline. A `text` field is copied through as prose. `train_data` and `finetune` wrap those bytes as a `Corpus`.
+
 ### Cutoff
 
 How many leading levels the codec uses on one step. `nested_dropout` 0 always sets the cutoff to the number of levels. A dropped step draws the cutoff uniformly from `1 .. K-1`.
@@ -29,6 +33,10 @@ One codebook and one length `ell_k`. Lengths are strictly increasing and the las
 ### Nested dropout
 
 Training the codec on a random prefix of the hierarchy so a coarse `z_hat` still decodes. See [cutoff](#cutoff).
+
+### Prompt
+
+The bytes `complete` locks. A code whose token span ends at or before that length keeps the codec id. `chat` builds the prompt as the stored transcript plus `User: `, the typed line, a newline, and `Assistant:`. `--plain` continues the stored transcript and then the typed line, with no tags.
 
 ### Query
 

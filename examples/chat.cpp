@@ -1,0 +1,180 @@
+#include "cli.hpp"
+
+#include "ncm/codec.hpp"
+#include "ncm/generate.hpp"
+#include "ncm/model.hpp"
+
+#include "nn/context.hpp"
+
+#include <cstdint>
+#include <cstdio>
+#include <filesystem>
+#include <iostream>
+#include <random>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+
+struct Options {
+  std::filesystem::path model;
+  float temperature = 0.8f;
+  int top_k = 16;
+  uint32_t seed = 1;
+  std::string once;
+  bool has_once = false;
+  bool plain = false;
+};
+
+struct Turn {
+  std::string user;
+  std::string assistant;
+};
+
+void usage() {
+  std::fputs(
+      "usage: chat --model DIR [options]\n"
+      "  --model DIR         directory with codec.bin and model.bin\n"
+      "  --temperature FLOAT 0 is greedy (default 0.8)\n"
+      "  --top-k N           0 keeps every code (default 16)\n"
+      "  --seed N            sampling rng (default 1)\n"
+      "  --once TEXT         one reply, then exit\n"
+      "  --plain             continue TEXT with no User / Assistant tags\n",
+      stdout);
+}
+
+Options parse(int argc, char** argv) {
+  Options opt;
+  for (int i = 1; i < argc; ++i) {
+    const std::string arg = argv[i];
+    if (arg == "--help") {
+      usage();
+      std::exit(0);
+    } else if (arg == "--model") {
+      opt.model = ncm_example::need(argc, argv, i, "model");
+    } else if (arg == "--temperature") {
+      opt.temperature = ncm_example::parse_float(ncm_example::need(argc, argv, i, "temperature"), "temperature");
+    } else if (arg == "--top-k") {
+      opt.top_k = ncm_example::parse_int(ncm_example::need(argc, argv, i, "top_k"), "top_k", 0);
+    } else if (arg == "--seed") {
+      opt.seed = ncm_example::parse_seed(ncm_example::need(argc, argv, i, "seed"));
+    } else if (arg == "--once") {
+      opt.once = ncm_example::need(argc, argv, i, "prompt");
+      opt.has_once = true;
+    } else if (arg == "--plain") {
+      opt.plain = true;
+    } else {
+      throw std::invalid_argument(ncm_example::flag_name(arg));
+    }
+  }
+  if (opt.model.empty()) throw std::invalid_argument("model");
+  if (opt.has_once && opt.once.empty()) throw std::invalid_argument("prompt");
+  return opt;
+}
+
+std::string build_prompt(const std::vector<Turn>& history, const std::string& line, bool plain) {
+  std::string prompt;
+  for (const Turn& turn : history) {
+    if (plain) {
+      prompt += turn.user;
+      prompt += turn.assistant;
+      prompt += '\n';
+    } else {
+      prompt += "User: ";
+      prompt += turn.user;
+      prompt += "\nAssistant: ";
+      prompt += turn.assistant;
+      prompt += '\n';
+    }
+  }
+  if (plain) {
+    prompt += line;
+  } else {
+    prompt += "User: ";
+    prompt += line;
+    prompt += "\nAssistant:";
+  }
+  return prompt;
+}
+
+void print_reply(const std::string& reply) {
+  const char* shown = reply.data();
+  size_t count = reply.size();
+  if (count > 0 && reply.front() == ' ') {
+    ++shown;
+    --count;
+  }
+  std::fputs("model> ", stdout);
+  std::fwrite(shown, 1, count, stdout);
+  std::fputc('\n', stdout);
+  std::fflush(stdout);
+}
+
+void answer(ncm::ConceptModel& model, ncm::Codec& codec, std::vector<Turn>& history, const std::string& line,
+            bool plain, const ncm::SampleConfig& sample, std::mt19937& rng, bool commit) {
+  std::vector<Turn> kept = history;
+  std::string prompt = build_prompt(kept, line, plain);
+  const int seq = model.config().seq_len;
+  const size_t budget = static_cast<size_t>(seq - ncm::reply_room(seq));
+  while (prompt.size() > budget && !kept.empty()) {
+    kept.erase(kept.begin());
+    prompt = build_prompt(kept, line, plain);
+  }
+  if (prompt.empty() || prompt.size() > budget) throw std::invalid_argument("seq_len");
+  const std::vector<int64_t> ids = model.complete(codec, prompt, sample, rng);
+  const std::string window = ncm::bytes_from_ids(ids);
+  const std::string reply = ncm::continuation(window, prompt.size(), plain);
+  print_reply(reply);
+  if (commit) {
+    history = std::move(kept);
+    history.push_back(Turn{line, reply});
+  }
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  try {
+    const Options opt = parse(argc, argv);
+    const std::filesystem::path codec_path = opt.model / "codec.bin";
+    const std::filesystem::path model_path = opt.model / "model.bin";
+    if (!std::filesystem::is_regular_file(codec_path) || !std::filesystem::is_regular_file(model_path)) {
+      throw std::invalid_argument("model");
+    }
+    nn::Context ctx;
+    ncm::Codec codec = ncm::Codec::load(ctx, codec_path);
+    ncm::ConceptModel model = ncm::ConceptModel::load(ctx, model_path);
+    ncm::SampleConfig sample;
+    sample.batch_size = 1;
+    sample.temperature = opt.temperature;
+    sample.top_k = opt.top_k;
+    std::mt19937 rng(opt.seed);
+    std::vector<Turn> history;
+    if (opt.has_once) {
+      answer(model, codec, history, opt.once, opt.plain, sample, rng, false);
+      return 0;
+    }
+    std::string line;
+    while (true) {
+      std::fputs("you> ", stdout);
+      std::fflush(stdout);
+      if (!std::getline(std::cin, line)) return 0;
+      if (!line.empty() && line.back() == '\r') line.pop_back();
+      if (line.empty()) continue;
+      if (line == "/quit") return 0;
+      if (line == "/reset") {
+        history.clear();
+        continue;
+      }
+      try {
+        answer(model, codec, history, line, opt.plain, sample, rng, true);
+      } catch (const std::exception& error) {
+        std::fprintf(stderr, "chat: %s\n", error.what());
+      }
+    }
+  } catch (const std::exception& error) {
+    std::fprintf(stderr, "chat: %s\n", error.what());
+    return 1;
+  }
+}
