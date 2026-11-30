@@ -19,6 +19,7 @@ namespace {
 struct Options {
   std::filesystem::path from;
   std::filesystem::path json;
+  std::filesystem::path chatml;
   std::filesystem::path out;
   int batch = 4;
   int codec_steps = 0;
@@ -42,9 +43,10 @@ struct Options {
 
 void usage() {
   std::fputs(
-      "usage: finetune --from DIR --json FILE --out DIR [options]\n"
+      "usage: finetune --from DIR (--json FILE | --chatml FILE) --out DIR [options]\n"
       "  --from DIR          checkpoint directory, read only\n"
       "  --json FILE         new dialogue JSON or JSON lines\n"
+      "  --chatml FILE       ChatML documents. A blank line separates them.\n"
       "  --out DIR           new directory, different from --from\n"
       "  --codec-steps N     codec updates, 0 freezes it (default 0)\n"
       "  --steps N           generator updates (default 200)\n"
@@ -60,6 +62,7 @@ void usage() {
       "  --seed N            window order and sampling (default 1)\n"
       "  --prompt TEXT       line to continue after training\n"
       "  --plain             continue --prompt as raw bytes\n"
+      "                      --chatml wraps the line as a user turn instead\n"
       "  --temperature FLOAT 0 is greedy (default 0.8)\n"
       "  --top-k N           0 keeps every code (default 16)\n",
       stdout);
@@ -76,6 +79,8 @@ Options parse(int argc, char** argv) {
       opt.from = ncm_example::need(argc, argv, i, "from");
     } else if (arg == "--json") {
       opt.json = ncm_example::need(argc, argv, i, "json");
+    } else if (arg == "--chatml") {
+      opt.chatml = ncm_example::need(argc, argv, i, "chatml");
     } else if (arg == "--out") {
       opt.out = ncm_example::need(argc, argv, i, "out");
     } else if (arg == "--batch") {
@@ -117,7 +122,9 @@ Options parse(int argc, char** argv) {
     }
   }
   if (opt.from.empty()) throw std::invalid_argument("from");
-  if (opt.json.empty()) throw std::invalid_argument("json");
+  if (!opt.json.empty() && !opt.chatml.empty()) throw std::invalid_argument("chatml");
+  if (opt.json.empty() && opt.chatml.empty()) throw std::invalid_argument("json");
+  if (!opt.chatml.empty() && opt.plain) throw std::invalid_argument("chatml");
   if (opt.out.empty()) throw std::invalid_argument("out");
   if (opt.codec_steps < 1 && opt.steps < 1) throw std::invalid_argument("steps");
   if (!opt.min_lr_set) opt.min_lr = opt.lr / 10.f;
@@ -146,12 +153,14 @@ std::string opening_of(const std::string& prose) {
 }
 
 std::string reply_of(ncm::ConceptModel& model, ncm::Codec& codec, const std::string& line, bool plain,
-                     const ncm::SampleConfig& sample, std::mt19937& rng) {
-  const std::string prompt = plain ? line : "User: " + line + "\nAssistant:";
+                     bool chatml, const ncm::SampleConfig& sample, std::mt19937& rng) {
+  const std::string prompt =
+      chatml ? ncm::chatml_prompt(line) : (plain ? line : "User: " + line + "\nAssistant:");
   const std::vector<int64_t> ids = model.complete(codec, prompt, sample, rng);
   const std::string window = ncm::bytes_from_ids(ids);
-  std::string reply = ncm::continuation(window, prompt.size(), plain);
-  if (!reply.empty() && reply.front() == ' ') reply.erase(reply.begin());
+  std::string reply =
+      chatml ? ncm::chatml_continuation(window, prompt.size()) : ncm::continuation(window, prompt.size(), plain);
+  if (!chatml && !reply.empty() && reply.front() == ' ') reply.erase(reply.begin());
   return reply;
 }
 
@@ -165,17 +174,33 @@ int main(int argc, char** argv) {
     if (!std::filesystem::is_regular_file(codec_path) || !std::filesystem::is_regular_file(model_path)) {
       throw std::invalid_argument("from");
     }
-    if (!std::filesystem::is_regular_file(opt.json)) throw std::invalid_argument("json");
     if (std::filesystem::exists(opt.out) && !std::filesystem::is_directory(opt.out)) {
       throw std::invalid_argument("out");
     }
     if (resolved_path(opt.from) == resolved_path(opt.out)) throw std::invalid_argument("out");
-    const ncm::Dialogue dialogue = ncm::load_dialogue(opt.json);
-    const std::string text = ncm::dialogue_text(dialogue);
+    const bool chatml = !opt.chatml.empty();
+    ncm::Dialogue dialogue;
+    std::string text;
+    std::size_t turns = 0;
+    std::string first_user;
+    if (chatml) {
+      if (!std::filesystem::is_regular_file(opt.chatml)) throw std::invalid_argument("chatml");
+      const ncm::ChatMLCorpus corpus = ncm::load_chatml(opt.chatml);
+      text = corpus.text;
+      turns = corpus.turns;
+      first_user = corpus.first_user;
+    } else {
+      if (!std::filesystem::is_regular_file(opt.json)) throw std::invalid_argument("json");
+      dialogue = ncm::load_dialogue(opt.json);
+      text = ncm::dialogue_text(dialogue);
+      turns = dialogue.turns.size();
+    }
     std::string prompt = opt.prompt;
     bool plain = opt.plain;
     if (!opt.prompt_set) {
-      if (!dialogue.turns.empty()) {
+      if (chatml) {
+        prompt = first_user;
+      } else if (!dialogue.turns.empty()) {
         prompt = dialogue.turns.front().user;
       } else {
         prompt = opening_of(dialogue.prose);
@@ -187,11 +212,12 @@ int main(int argc, char** argv) {
     nn::Context ctx;
     ncm::Codec codec = ncm::Codec::load(ctx, codec_path);
     ncm::ConceptModel model = ncm::ConceptModel::load(ctx, model_path);
-    const std::string full_prompt = plain ? prompt : "User: " + prompt + "\nAssistant:";
+    const std::string full_prompt =
+        chatml ? ncm::chatml_prompt(prompt) : (plain ? prompt : "User: " + prompt + "\nAssistant:");
     const int seq = codec.config().seq_len;
     if (full_prompt.size() > static_cast<size_t>(seq - ncm::reply_room(seq))) throw std::invalid_argument("seq_len");
     std::filesystem::create_directories(opt.out);
-    std::printf("turns %zu\n", dialogue.turns.size());
+    std::printf("turns %zu\n", turns);
     std::printf("bytes %zu\n", text.size());
     std::printf("seq_len %d\n", codec.config().seq_len);
     if (opt.codec_steps < 1) {
@@ -230,7 +256,7 @@ int main(int argc, char** argv) {
     sample.batch_size = 1;
     sample.temperature = opt.temperature;
     sample.top_k = opt.top_k;
-    const std::string reply = reply_of(model, codec, prompt, plain, sample, rng);
+    const std::string reply = reply_of(model, codec, prompt, plain, chatml, sample, rng);
     std::printf("prompt: %s\n", prompt.c_str());
     std::printf("reply: %s\n", reply.c_str());
     std::fflush(stdout);

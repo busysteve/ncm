@@ -20,7 +20,7 @@ The probability that a conditioning code is replaced by a different row from the
 
 ### Dialogue
 
-JSON turned into training bytes. An exchange renders as `User: ` + the user string + a newline + `Assistant: ` + the assistant string + a newline. A `text` field is copied through as prose. `train_data` and `finetune` wrap those bytes as a `Corpus`.
+JSON turned into training bytes. An exchange renders as `User: ` + the user string + a newline + `Assistant: ` + the assistant string + a newline. A `text` field is copied through as prose. A ChatML file is `<|im_start|>role`, a newline, the text, and `<|im_end|>`, with a blank line between documents. `train_data` and `finetune` wrap those bytes as a `Corpus`.
 
 ### Cutoff
 
@@ -36,7 +36,7 @@ Training the codec on a random prefix of the hierarchy so a coarse `z_hat` still
 
 ### Prompt
 
-The bytes `complete` locks. A code whose token span ends at or before that length keeps the codec id. `chat` builds the prompt as the stored transcript plus `User: `, the typed line, a newline, and `Assistant:`. `--plain` continues the stored transcript and then the typed line, with no tags.
+The bytes `complete` locks. A code whose token span ends at or before that length keeps the codec id. `chat` builds the prompt as the stored transcript plus `User: `, the typed line, a newline, and `Assistant:`. `--chatml` uses `<|im_start|>user` and `<|im_start|>assistant` instead. `--plain` continues the stored transcript and then the typed line, with no tags.
 
 ### Query
 

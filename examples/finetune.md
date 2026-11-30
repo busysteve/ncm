@@ -43,18 +43,19 @@ prompt: Where does the bell stand?
 reply: <reply>
 ```
 
-The default prompt is the `user` string of the first exchange. A file that has only `{"text": "..."}` continues the opening of that prose, up to 48 bytes, and stops at a newline. That path is plain: no `User:` / `Assistant:` tags. `--plain` forces the same path for a prompt you pass in.
+The default prompt is the `user` string of the first exchange. A `--chatml` file uses the first user turn and wraps the sample as `<|im_start|>user` / `<|im_start|>assistant`. A file that has only `{"text": "..."}` continues the opening of that prose, up to 48 bytes, and stops at a newline. That path is plain: no `User:` / `Assistant:` tags. `--plain` forces the same path for a prompt you pass in. `--plain` with `--chatml` fails with `chatml`.
 
 With `--ckpt-every` above 0, each stage also writes its file every N steps. The final save always runs.
 
 ## Flags
 
-`--from`, `--json`, and `--out` are required. `--help` prints this list and exits 0.
+`--from` and `--out` are required, and so is one of `--json` or `--chatml`. `--help` prints this list and exits 0.
 
 | Flag | Default | Role |
 |---|---|---|
 | `--from DIR` | | checkpoint directory, read only |
 | `--json FILE` | | new dialogue JSON |
+| `--chatml FILE` | | ChatML documents, instead of `--json` |
 | `--out DIR` | | new directory, different from `--from` |
 | `--codec-steps N` | 0 | codec updates, `0` freezes the codec |
 | `--steps N` | 200 | generator updates |
@@ -68,8 +69,8 @@ With `--ckpt-every` above 0, each stage also writes its file every N steps. The 
 | `--wd FLOAT` | 0.1 | AdamW decay for the fresh optimizer |
 | `--clip FLOAT` | 1 | gradient clip, `0` skips the clip |
 | `--seed N` | 1 | window order and the reply sample |
-| `--prompt TEXT` | first user line, or the opening of the prose | line to continue |
-| `--plain` | off | continue `--prompt` as raw bytes |
+| `--prompt TEXT` | first user line, or the opening of the prose. With `--chatml`, the first user turn | line to continue |
+| `--plain` | off | continue `--prompt` as raw bytes. Not with `--chatml` |
 | `--temperature FLOAT` | 0.8 | `0` is greedy |
 | `--top-k N` | 16 | `0` keeps every code |
 
@@ -80,7 +81,8 @@ Errors print `finetune: <reason>` on stderr and the process exits 1. A `seq_len`
 | Reason | Meaning |
 |---|---|
 | `from` | `--from` is missing, or it has no `codec.bin` or no `model.bin` |
-| `json` | the file is missing or is not dialogue JSON this program reads |
+| `json` | neither `--json` nor `--chatml` was passed, or the JSON file is missing or not dialogue this program reads |
+| `chatml` | `--chatml` is combined with `--json` or `--plain`, or the file is missing, empty, or not ChatML |
 | `out` | `--out` is missing, is a file, or is the same directory as `--from` |
 | `steps` | `--codec-steps` and `--steps` are both 0 |
 | `text` | the file rendered no bytes |

@@ -48,6 +48,19 @@ Assistant: The keeper rings it when the tide turns.
 
 There is one space after each colon. The assistant string in the JSON does not include that space. The bytes are a `Corpus`: a window may start in the middle of a line, and a short file wraps.
 
+## ChatML
+
+`--chatml FILE` replaces `--json`. A blank line separates documents. A document is `<|im_start|>`, a role, a newline, the text, and `<|im_end|>`. The roles are `user`, `assistant`, and `system`. The training bytes are those documents joined by a blank line. `turns` counts assistant roles. Passing both `--json` and `--chatml` fails with `chatml`.
+
+```
+<|im_start|>user
+Who rings the bell at dawn?<|im_end|>
+<|im_start|>assistant
+The keeper rings the bell at dawn.<|im_end|>
+```
+
+`sentence_extractor` writes that file. `chat --chatml` continues a model trained on it.
+
 ## Run
 
 ```bash
@@ -76,11 +89,12 @@ Two exchanges and a few dozen steps prove the loop. They do not teach a reply. A
 
 ## Flags
 
-`--json` and `--out` are required. `--help` prints the list and exits 0.
+`--out` is required, and so is one of `--json` or `--chatml`. `--help` prints the list and exits 0.
 
 | Flag | Default | Role |
 |---|---|---|
 | `--json FILE` | | dialogue JSON |
+| `--chatml FILE` | | ChatML documents, instead of `--json` |
 | `--out DIR` | | directory for `codec.bin` and `model.bin` |
 | `--preset NAME` | `tiny` | `tiny`, `small`, or `base` |
 | `--batch N` | 4 | windows per step |
@@ -104,7 +118,8 @@ Errors print `train_data: <reason>` on stderr and the process exits 1.
 
 | Reason | Meaning |
 |---|---|
-| `json` | `--json` is missing, not a file, or not dialogue JSON this program reads |
+| `json` | neither `--json` nor `--chatml` was passed, or `--json` is not a file or not dialogue JSON this program reads |
+| `chatml` | `--chatml` and `--json` are both set, the file is missing or empty, or it is not ChatML |
 | `out` | `--out` is missing or is a file |
 | `preset` | the name is not `tiny`, `small`, or `base` |
 | `text` | the file rendered no bytes |

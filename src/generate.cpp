@@ -28,6 +28,21 @@ std::string continuation(const std::string& window, size_t prompt_len, bool plai
   return reply;
 }
 
+std::string chatml_continuation(const std::string& window, size_t prompt_len) {
+  if (prompt_len > window.size()) throw std::invalid_argument("seq_len");
+  std::string reply = window.substr(prompt_len);
+  const size_t nul = reply.find('\0');
+  if (nul != std::string::npos) reply.resize(nul);
+  const size_t end = reply.find("<|im_end|>");
+  const size_t start = reply.find("<|im_start|>");
+  size_t cut = std::string::npos;
+  if (end != std::string::npos) cut = end;
+  if (start != std::string::npos && start < cut) cut = start;
+  if (cut != std::string::npos) reply.resize(cut);
+  while (!reply.empty() && (reply.back() == '\n' || reply.back() == '\r')) reply.pop_back();
+  return reply;
+}
+
 int reply_room(int seq_len) {
   if (seq_len < 2) throw std::invalid_argument("seq_len");
   int room = seq_len / 4;

@@ -253,6 +253,43 @@ void test_dialogue() {
   CHECK(ncm::continuation("ab\nUser: c", 1, true) == "b\nUser: c");
   CHECK(ncm::continuation("ab\n", 1, true) == "b");
   check_invalid([] { ncm::continuation("ab", 3, true); }, "seq_len");
+
+  const std::string chatml =
+      "<|im_start|>user\n"
+      "Who rings the bell?<|im_end|>\n"
+      "<|im_start|>assistant\n"
+      "The keeper rings it.<|im_end|>\n"
+      "\n"
+      "<|im_start|>user\n"
+      "Tell me about keeper.<|im_end|>\n"
+      "<|im_start|>assistant\n"
+      "The keeper rings it.<|im_end|>\n";
+  const ncm::ChatMLCorpus corpus = ncm::parse_chatml(chatml);
+  CHECK(corpus.documents.size() == 2);
+  CHECK(corpus.turns == 2);
+  CHECK(corpus.first_user == "Who rings the bell?");
+  CHECK(corpus.text == chatml);
+  CHECK(ncm::chatml_prompt("Who?") == "<|im_start|>user\nWho?<|im_end|>\n<|im_start|>assistant\n");
+  CHECK(ncm::chatml_continuation("PROMPTThe keeper.<|im_end|>\n<|im_start|>user", 6) == "The keeper.");
+  CHECK(ncm::chatml_continuation("PROMPThi\n<|im_start|>user", 6) == "hi");
+  std::string with_chatml_nul("ab");
+  with_chatml_nul.push_back('\0');
+  with_chatml_nul += "<|im_end|>";
+  CHECK(ncm::chatml_continuation(with_chatml_nul, 1) == "b");
+  check_invalid([] { ncm::parse_chatml("hello"); }, "chatml");
+  check_invalid([] { ncm::parse_chatml("<|im_start|>assistant\nHi.<|im_end|>\n"); }, "chatml");
+  check_invalid([] { ncm::chatml_prompt(""); }, "chatml");
+  check_invalid([] { ncm::chatml_continuation("ab", 3); }, "seq_len");
+  const std::filesystem::path chatml_path = std::filesystem::temp_directory_path() / "ncm-chatml.txt";
+  {
+    std::ofstream out(chatml_path, std::ios::binary);
+    CHECK(static_cast<bool>(out));
+    out << chatml;
+  }
+  const ncm::ChatMLCorpus loaded_chatml = ncm::load_chatml(chatml_path);
+  CHECK(loaded_chatml.turns == 2 && loaded_chatml.first_user == "Who rings the bell?");
+  std::filesystem::remove(chatml_path);
+  check_invalid([&] { ncm::load_chatml(chatml_path); }, "chatml");
 }
 
 void test_validate() {

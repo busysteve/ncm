@@ -1,6 +1,7 @@
 #include "cli.hpp"
 
 #include "ncm/codec.hpp"
+#include "ncm/dialogue.hpp"
 #include "ncm/generate.hpp"
 #include "ncm/model.hpp"
 
@@ -25,7 +26,17 @@ struct Options {
   std::string once;
   bool has_once = false;
   bool plain = false;
+  bool chatml = false;
 };
+
+enum class Style { Tags, Plain, ChatML };
+
+Style style_of(const Options& opt) {
+  if (opt.plain && opt.chatml) throw std::invalid_argument("chatml");
+  if (opt.chatml) return Style::ChatML;
+  if (opt.plain) return Style::Plain;
+  return Style::Tags;
+}
 
 struct Turn {
   std::string user;
@@ -40,7 +51,9 @@ void usage() {
       "  --top-k N           0 keeps every code (default 16)\n"
       "  --seed N            sampling rng (default 1)\n"
       "  --once TEXT         one reply, then exit\n"
-      "  --plain             continue TEXT with no User / Assistant tags\n",
+      "  --plain             continue TEXT with no User / Assistant tags\n"
+      "  --chatml            prompt is <|im_start|>user / <|im_start|>assistant\n"
+      "                      the reply stops at <|im_end|> or <|im_start|>\n",
       stdout);
 }
 
@@ -64,22 +77,31 @@ Options parse(int argc, char** argv) {
       opt.has_once = true;
     } else if (arg == "--plain") {
       opt.plain = true;
+    } else if (arg == "--chatml") {
+      opt.chatml = true;
     } else {
       throw std::invalid_argument(ncm_example::flag_name(arg));
     }
   }
   if (opt.model.empty()) throw std::invalid_argument("model");
+  if (opt.plain && opt.chatml) throw std::invalid_argument("chatml");
   if (opt.has_once && opt.once.empty()) throw std::invalid_argument("prompt");
   return opt;
 }
 
-std::string build_prompt(const std::vector<Turn>& history, const std::string& line, bool plain) {
+std::string build_prompt(const std::vector<Turn>& history, const std::string& line, Style style) {
   std::string prompt;
   for (const Turn& turn : history) {
-    if (plain) {
+    if (style == Style::Plain) {
       prompt += turn.user;
       prompt += turn.assistant;
       prompt += '\n';
+    } else if (style == Style::ChatML) {
+      prompt += "<|im_start|>user\n";
+      prompt += turn.user;
+      prompt += "<|im_end|>\n<|im_start|>assistant\n";
+      prompt += turn.assistant;
+      prompt += "<|im_end|>\n";
     } else {
       prompt += "User: ";
       prompt += turn.user;
@@ -88,8 +110,10 @@ std::string build_prompt(const std::vector<Turn>& history, const std::string& li
       prompt += '\n';
     }
   }
-  if (plain) {
+  if (style == Style::Plain) {
     prompt += line;
+  } else if (style == Style::ChatML) {
+    prompt += ncm::chatml_prompt(line);
   } else {
     prompt += "User: ";
     prompt += line;
@@ -98,10 +122,10 @@ std::string build_prompt(const std::vector<Turn>& history, const std::string& li
   return prompt;
 }
 
-void print_reply(const std::string& reply) {
+void print_reply(const std::string& reply, Style style) {
   const char* shown = reply.data();
   size_t count = reply.size();
-  if (count > 0 && reply.front() == ' ') {
+  if (style == Style::Tags && count > 0 && reply.front() == ' ') {
     ++shown;
     --count;
   }
@@ -112,20 +136,21 @@ void print_reply(const std::string& reply) {
 }
 
 void answer(ncm::ConceptModel& model, ncm::Codec& codec, std::vector<Turn>& history, const std::string& line,
-            bool plain, const ncm::SampleConfig& sample, std::mt19937& rng, bool commit) {
+            Style style, const ncm::SampleConfig& sample, std::mt19937& rng, bool commit) {
   std::vector<Turn> kept = history;
-  std::string prompt = build_prompt(kept, line, plain);
+  std::string prompt = build_prompt(kept, line, style);
   const int seq = model.config().seq_len;
   const size_t budget = static_cast<size_t>(seq - ncm::reply_room(seq));
   while (prompt.size() > budget && !kept.empty()) {
     kept.erase(kept.begin());
-    prompt = build_prompt(kept, line, plain);
+    prompt = build_prompt(kept, line, style);
   }
   if (prompt.empty() || prompt.size() > budget) throw std::invalid_argument("seq_len");
   const std::vector<int64_t> ids = model.complete(codec, prompt, sample, rng);
   const std::string window = ncm::bytes_from_ids(ids);
-  const std::string reply = ncm::continuation(window, prompt.size(), plain);
-  print_reply(reply);
+  const std::string reply = style == Style::ChatML ? ncm::chatml_continuation(window, prompt.size())
+                                                   : ncm::continuation(window, prompt.size(), style == Style::Plain);
+  print_reply(reply, style);
   if (commit) {
     history = std::move(kept);
     history.push_back(Turn{line, reply});
@@ -152,7 +177,7 @@ int main(int argc, char** argv) {
     std::mt19937 rng(opt.seed);
     std::vector<Turn> history;
     if (opt.has_once) {
-      answer(model, codec, history, opt.once, opt.plain, sample, rng, false);
+      answer(model, codec, history, opt.once, style_of(opt), sample, rng, false);
       return 0;
     }
     std::string line;
@@ -168,7 +193,7 @@ int main(int argc, char** argv) {
         continue;
       }
       try {
-        answer(model, codec, history, line, opt.plain, sample, rng, true);
+        answer(model, codec, history, line, style_of(opt), sample, rng, true);
       } catch (const std::exception& error) {
         std::fprintf(stderr, "chat: %s\n", error.what());
       }

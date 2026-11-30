@@ -57,10 +57,10 @@ graph TD
 | `include/ncm/codec.hpp` | `src/codec.cpp` | Residual codebook stack and the codec step |
 | `include/ncm/model.hpp` | `src/model.cpp` | One generator forward per level, `sample`, and `complete` |
 | `include/ncm/data.hpp` | `src/data.cpp` | Wrapped byte windows |
-| `include/ncm/dialogue.hpp` | `src/dialogue.cpp` | JSON exchanges, prose, and the rendered bytes |
+| `include/ncm/dialogue.hpp` | `src/dialogue.cpp` | JSON exchanges, prose, ChatML documents, and the rendered bytes |
 | `include/ncm/presets.hpp` | `src/presets.cpp` | Preset configs, `named`, `parameter_count`, `adamw_groups` |
 | `include/ncm/train.hpp` | `src/train.cpp` | `learning_rate_at` and both `fit` loops |
-| `include/ncm/generate.hpp` | `src/generate.cpp` | `bytes_from_ids`, `continuation`, `reply_room` |
+| `include/ncm/generate.hpp` | `src/generate.cpp` | `bytes_from_ids`, `continuation`, `chatml_continuation`, `reply_room` |
 
 `src/trunk.hpp` is private. A trunk is `nn::TransformerBlock`s, a final norm, and an optional `nn::Linear` head. The block spec sets `causal` false and bias false. `use_rope` selects RMSNorm. Otherwise the norm is LayerNorm. One `backward` consumes the one cached `forward`.
 

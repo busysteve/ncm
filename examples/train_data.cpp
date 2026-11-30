@@ -16,6 +16,7 @@ namespace {
 
 struct Options {
   std::filesystem::path json;
+  std::filesystem::path chatml;
   std::filesystem::path out;
   std::string preset = "tiny";
   int batch = 4;
@@ -35,8 +36,9 @@ struct Options {
 
 void usage() {
   std::fputs(
-      "usage: train_data --json FILE --out DIR [options]\n"
+      "usage: train_data (--json FILE | --chatml FILE) --out DIR [options]\n"
       "  --json FILE         dialogue JSON or JSON lines\n"
+      "  --chatml FILE       ChatML documents. A blank line separates them.\n"
       "  --out DIR           directory for codec.bin and model.bin\n"
       "  --preset NAME       tiny, small, or base (default tiny)\n"
       "  --batch N           windows per step (default 4)\n"
@@ -63,6 +65,8 @@ Options parse(int argc, char** argv) {
       std::exit(0);
     } else if (arg == "--json") {
       opt.json = ncm_example::need(argc, argv, i, "json");
+    } else if (arg == "--chatml") {
+      opt.chatml = ncm_example::need(argc, argv, i, "chatml");
     } else if (arg == "--out") {
       opt.out = ncm_example::need(argc, argv, i, "out");
     } else if (arg == "--preset") {
@@ -96,7 +100,8 @@ Options parse(int argc, char** argv) {
       throw std::invalid_argument(ncm_example::flag_name(arg));
     }
   }
-  if (opt.json.empty()) throw std::invalid_argument("json");
+  if (!opt.json.empty() && !opt.chatml.empty()) throw std::invalid_argument("chatml");
+  if (opt.json.empty() && opt.chatml.empty()) throw std::invalid_argument("json");
   if (opt.out.empty()) throw std::invalid_argument("out");
   if (!opt.min_lr_set) opt.min_lr = opt.lr / 10.f;
   if (opt.warmup > opt.codec_steps || opt.warmup > opt.steps) throw std::invalid_argument("warmup");
@@ -108,16 +113,26 @@ Options parse(int argc, char** argv) {
 int main(int argc, char** argv) {
   try {
     const Options opt = parse(argc, argv);
-    if (!std::filesystem::is_regular_file(opt.json)) throw std::invalid_argument("json");
     if (std::filesystem::exists(opt.out) && !std::filesystem::is_directory(opt.out)) {
       throw std::invalid_argument("out");
     }
-    const ncm::Dialogue dialogue = ncm::load_dialogue(opt.json);
-    const std::string text = ncm::dialogue_text(dialogue);
+    std::string text;
+    std::size_t turns = 0;
+    if (!opt.chatml.empty()) {
+      if (!std::filesystem::is_regular_file(opt.chatml)) throw std::invalid_argument("chatml");
+      const ncm::ChatMLCorpus corpus = ncm::load_chatml(opt.chatml);
+      text = corpus.text;
+      turns = corpus.turns;
+    } else {
+      if (!std::filesystem::is_regular_file(opt.json)) throw std::invalid_argument("json");
+      const ncm::Dialogue dialogue = ncm::load_dialogue(opt.json);
+      text = ncm::dialogue_text(dialogue);
+      turns = dialogue.turns.size();
+    }
     const ncm::Spec spec = ncm::presets::named(opt.preset);
     std::filesystem::create_directories(opt.out);
 
-    std::printf("turns %zu\n", dialogue.turns.size());
+    std::printf("turns %zu\n", turns);
     std::printf("bytes %zu\n", text.size());
     std::printf("preset %s\n", opt.preset.c_str());
     std::printf("seq_len %d\n", spec.codec.seq_len);

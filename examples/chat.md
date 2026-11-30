@@ -79,6 +79,8 @@ Sampling stops the printed reply at a newline followed by `User:`. A NUL ends it
 
 With `--plain`, a completed turn is the line, the reply, and a newline. The next prompt is that transcript, then the line. A decoded `User:` does not end the reply.
 
+`--chatml` matches a model trained with `--chatml`. A completed turn is `<|im_start|>user`, a newline, the line, `<|im_end|>`, a newline, `<|im_start|>assistant`, a newline, the reply, and `<|im_end|>`. The next prompt ends at `<|im_start|>assistant` and a newline. A decoded `<|im_end|>` or `<|im_start|>` ends the reply and is left off. A NUL ends it as well. A leading space stays. `--chatml` together with `--plain` fails with `chatml`.
+
 Temperature `0` is greedy. `--top-k` keeps that many codebook rows, and `0` keeps every row. `--top-k` has to be at most the preset codebook size: 64, 512, or 4096.
 
 ## Flags
@@ -93,6 +95,7 @@ Temperature `0` is greedy. `--top-k` keeps that many codebook rows, and `0` keep
 | `--seed N` | 1 | sampling rng |
 | `--once TEXT` | | one reply, then exit |
 | `--plain` | | prompt is the line, with no `User:` / `Assistant:` tags |
+| `--chatml` | | prompt is ChatML. The reply stops at `<|im_end|>` or `<|im_start|>` |
 
 ## When it fails
 
@@ -102,6 +105,7 @@ Errors print `chat: <reason>` on stderr. In an interactive session the process s
 |---|---|
 | `model` | `--model` is missing, or the directory has no `codec.bin` or no `model.bin` |
 | `prompt` | `--once` was given an empty string |
+| `chatml` | `--chatml` and `--plain` are both set |
 | `seq_len` | the line does not fit in the window after room is left for the reply |
 | `byte` | a prompt byte is outside the codec vocabulary |
 | `top_k` | `--top-k` is larger than the codebook |

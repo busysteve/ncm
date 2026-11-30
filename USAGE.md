@@ -17,7 +17,7 @@ nn::IndexTensor batch = corpus.batch(ctx, /*batch_size=*/4, /*seq_len=*/32, rng)
 
 An empty string throws `text`. Each id is the raw byte, `0..255`, so a codec trained on a `Corpus` uses `vocab_size` 256. The window start is uniform over the string, and the read wraps. `batch_size < 1` throws `batch`. `seq_len < 1` throws `seq_len`.
 
-`ncm::bytes_from_ids` turns ids back into a string. An id outside `0..255` throws `byte`. `ncm::continuation` takes the bytes after a prompt length. A NUL ends that suffix. Unless `plain` is set, a newline followed by `User:` ends it too. Trailing CR and LF are removed. A prompt length past the window throws `seq_len`. `ncm::reply_room` is the suffix `chat` and `finetune` leave free. It is a quarter of `seq_len`, at least 1, and at least 8 when `seq_len` is at least 16. The prompt budget is `seq_len - reply_room`. On `tiny` that is 24 bytes of prompt and 8 of reply. On `small` it is 96 and 32. On `base` it is 768 and 256. `seq_len` below 2 throws `seq_len`.
+`ncm::bytes_from_ids` turns ids back into a string. An id outside `0..255` throws `byte`. `ncm::continuation` takes the bytes after a prompt length. A NUL ends that suffix. Unless `plain` is set, a newline followed by `User:` ends it too. `ncm::chatml_continuation` ends the suffix at `<|im_end|>` or `<|im_start|>` and leaves that marker off. Trailing CR and LF are removed. A prompt length past the window throws `seq_len`. `ncm::reply_room` is the suffix `chat` and `finetune` leave free. It is a quarter of `seq_len`, at least 1, and at least 8 when `seq_len` is at least 16. The prompt budget is `seq_len - reply_room`. On `tiny` that is 24 bytes of prompt and 8 of reply. On `small` it is 96 and 32. On `base` it is 768 and 256. `seq_len` below 2 throws `seq_len`.
 
 ## Dialogue JSON
 
@@ -156,13 +156,13 @@ cmake --build build -j --target train_data
   --preset small --codec-steps 50 --steps 50
 ```
 
-`--json` and `--out` are required. The file is the JSON described above. The rendered bytes are one `Corpus`, so a window may start in the middle of a line and a short file wraps. `--preset` is `tiny`, `small`, or `base`. The default is `tiny`. `--codec-steps` and `--steps` each have to be at least 1. The codec runs first. The generator then runs with the codec in `eval`. Each stage uses the `TrainConfig` schedule. The peak rate is `--lr` (default `3e-4`). The cosine floor is one tenth of that rate unless `--min-lr` is set. Warmup defaults to 0, and `--warmup` has to be at most both step counts. AdamW uses betas `0.9` and `0.95` and epsilon `1e-8`. The run creates `--out` when that directory is missing. A path that already exists has to be a directory.
+`--out` is required, and so is one of `--json` or `--chatml`. The JSON file is the JSON described above. `--chatml FILE` reads ChatML documents separated by a blank line. A document is `<|im_start|>`, a role, a newline, the text, and `<|im_end|>`. The roles are `user`, `assistant`, and `system`. Those documents, joined by a blank line, are the `Corpus`. `turns` counts assistant roles. Passing both files fails with `chatml`. The rendered bytes are one `Corpus`, so a window may start in the middle of a line and a short file wraps. `--preset` is `tiny`, `small`, or `base`. The default is `tiny`. `--codec-steps` and `--steps` each have to be at least 1. The codec runs first. The generator then runs with the codec in `eval`. Each stage uses the `TrainConfig` schedule. The peak rate is `--lr` (default `3e-4`). The cosine floor is one tenth of that rate unless `--min-lr` is set. Warmup defaults to 0, and `--warmup` has to be at most both step counts. AdamW uses betas `0.9` and `0.95` and epsilon `1e-8`. The run creates `--out` when that directory is missing. A path that already exists has to be a directory.
 
 The log prints `turns`, `bytes`, `preset`, and `seq_len`, then a `codec` line, the codec steps, a `model` line, and the generator steps. The last step writes both files. `--ckpt-every` also writes during the run. The checkpoint stores weights only.
 
 `examples/harbor.json` is two exchanges and renders as 175 bytes. The harbor question is longer than the `tiny` prompt budget, so that chat line needs `small` or `base`. A short run writes a checkpoint `chat` can load. A usable transcript model needs many exchanges and a full run. `--help` prints the flags and exits 0.
 
-Errors print `train_data: <reason>` and the process exits 1. The reason is `json`, `out`, `preset`, `text`, `warmup`, or a flag name.
+Errors print `train_data: <reason>` and the process exits 1. The reason is `json`, `chatml`, `out`, `preset`, `text`, `warmup`, or a flag name.
 
 ## Talk to a trained model
 
@@ -177,11 +177,13 @@ cmake --build build -j --target chat
 
 `--plain` leaves those tags off. A stored turn is the line, the reply, and a newline. The next prompt is that transcript, then the line. A decoded `User:` does not end the reply. That path matches a checkpoint trained on `{"text": "..."}`.
 
+`--chatml` wraps each turn as `<|im_start|>user`, the line, `<|im_end|>`, then `<|im_start|>assistant`. The reply stops at `<|im_end|>` or the next `<|im_start|>`. That matches a directory trained with `--chatml`. `--chatml` with `--plain` fails with `chatml`.
+
 The prompt has to fit in the `reply_room` budget above. `chat` drops the oldest completed turn until it does. A line past that budget prints `chat: seq_len` and leaves the transcript as it was. In `--once` mode that case exits 1. An interactive error stays in the session and prints `you>` again.
 
 Defaults are `--temperature 0.8`, `--top-k 16`, and `--seed 1`. Temperature `0` is greedy. `--top-k` `0` keeps every code, and a positive value has to be at most the codebook size (64, 512, or 4096). `--help` prints the flags and exits 0.
 
-Errors print `chat: <reason>`. The reason is `model`, `prompt`, `seq_len`, `byte`, `top_k`, or `temperature`. A failure before the prompt loop, including a bad `--model` or an empty `--once`, exits 1.
+Errors print `chat: <reason>`. The reason is `model`, `prompt`, `chatml`, `seq_len`, `byte`, `top_k`, or `temperature`. A failure before the prompt loop, including a bad `--model` or an empty `--once`, exits 1.
 
 ## Fine-tune an existing checkpoint
 
@@ -193,7 +195,7 @@ cmake --build build -j --target finetune
   --steps 100 --lr 1e-4 --prompt "Where does the bell stand?"
 ```
 
-`--from`, `--json`, and `--out` are required. `--from` is read only. `--out` has to name a different directory, and an existing path has to be a directory. The checkpoint shape stays as it is. The run builds a fresh AdamW. The checkpoint stores weights only, so the schedule starts at step 1. The default peak is `1e-4`. Warmup defaults to 0, and the cosine floor is one tenth of `--lr`. With warmup 0 the first step is already on the cosine, and the last step of that stage is the floor. `--warmup` has to be at most each stage that runs.
+`--from` and `--out` are required, and so is one of `--json` or `--chatml`. `--from` is read only. `--chatml` trains on those documents and samples the first user turn as a ChatML prompt. `--plain` with `--chatml` fails with `chatml`. `--out` has to name a different directory, and an existing path has to be a directory. The checkpoint shape stays as it is. The run builds a fresh AdamW. The checkpoint stores weights only, so the schedule starts at step 1. The default peak is `1e-4`. Warmup defaults to 0, and the cosine floor is one tenth of `--lr`. With warmup 0 the first step is already on the cosine, and the last step of that stage is the floor. `--warmup` has to be at most each stage that runs.
 
 `--codec-steps` defaults to 0. The log then prints `codec frozen`, and the saved `codec.bin` is the loaded codec. A positive count updates the codec first. The generator steps after that learn the updated codes. `--steps` defaults to 200. Both counts at 0 throw `steps`. `--steps 0` with a positive `--codec-steps` saves the generator as it was loaded.
 
@@ -201,4 +203,4 @@ The prompt is checked before `--out` is created. It has to fit in the `reply_roo
 
 After the save the process prints `prompt:` and `reply:`. The reply is `complete` plus `continuation`, with one leading space removed. `--temperature` and `--top-k` match `chat`. `--help` prints the flags and exits 0.
 
-Errors print `finetune: <reason>` and the process exits 1. The reason is `from`, `json`, `out`, `steps`, `text`, `prompt`, `seq_len`, `warmup`, or a flag name. A sampling error after the save still exits 1, and the directory is already written.
+Errors print `finetune: <reason>` and the process exits 1. The reason is `from`, `json`, `chatml`, `out`, `steps`, `text`, `prompt`, `seq_len`, `warmup`, or a flag name. A sampling error after the save still exits 1, and the directory is already written.
