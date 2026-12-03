@@ -3,6 +3,7 @@
 #include "checkpoint.hpp"
 #include "device.hpp"
 #include "ncm/hierarchy.hpp"
+#include "parallel.hpp"
 #include "trunk.hpp"
 
 #include "nn/error.hpp"
@@ -105,7 +106,8 @@ struct Codec::Impl {
     const std::vector<float> pos_rows = pos->forward_indices(*pos_ids).to_host();
     std::vector<float> sum = tok_rows;
     if (sum.size() != pos_rows.size()) throw nn::Error("latent");
-    for (size_t i = 0; i < sum.size(); ++i) sum[i] += pos_rows[i];
+    const int n = static_cast<int>(sum.size());
+    parallel_for(n, 1, [&](int i) { sum[static_cast<size_t>(i)] += pos_rows[static_cast<size_t>(i)]; });
     nn::Tensor& input = hold(embedded, *ctx, {batch, config.seq_len, config.embed_dim});
     upload(input, sum);
     const std::vector<float> z = enc->forward(input).to_host();
@@ -131,10 +133,7 @@ struct Codec::Impl {
       std::vector<float> down(static_cast<size_t>(batch) * static_cast<size_t>(ell) * static_cast<size_t>(dim));
       downsample(residual.data(), batch, seq, dim, ell, down.data());
       std::vector<int64_t> ids(static_cast<size_t>(batch) * static_cast<size_t>(ell));
-      for (int row = 0; row < batch * ell; ++row) {
-        ids[static_cast<size_t>(row)] =
-            nearest_code(down.data() + static_cast<int64_t>(row) * dim, table.data(), norm2.data(), vocab, dim);
-      }
+      nearest_codes(down.data(), table.data(), norm2.data(), batch * ell, vocab, dim, ids.data());
       std::vector<float> gathered(ids.size() * static_cast<size_t>(dim));
       if (tape) {
         nn::IndexTensor index(*ctx, {batch, ell});
@@ -145,10 +144,12 @@ struct Codec::Impl {
       }
       std::vector<float> up(z.size());
       upsample(gathered.data(), batch, ell, dim, seq, up.data());
-      for (size_t i = 0; i < z_hat.size(); ++i) {
-        z_hat[i] += up[i];
-        residual[i] = z[i] - z_hat[i];
-      }
+      const int n = static_cast<int>(z_hat.size());
+      parallel_for(n, 1, [&](int i) {
+        const size_t k = static_cast<size_t>(i);
+        z_hat[k] += up[k];
+        residual[k] = z[k] - z_hat[k];
+      });
       codes[static_cast<size_t>(level)] = std::move(ids);
     }
   }
@@ -193,11 +194,14 @@ struct Codec::Impl {
     const float inv2 = grad_scale * 2.f / static_cast<float>(z.size());
     std::vector<float> grad_z(z.size());
     std::vector<float> grad_code(z.size());
-    for (size_t i = 0; i < z.size(); ++i) {
-      const float diff = z[i] - z_hat[i];
-      grad_z[i] = grad_hat[i] + config.commitment_cost * inv2 * diff;
-      grad_code[i] = grad_hat[i] + inv2 * (z_hat[i] - z[i]);
-    }
+    const int n = static_cast<int>(z.size());
+    const float commit = config.commitment_cost;
+    parallel_for(n, 1, [&](int i) {
+      const size_t k = static_cast<size_t>(i);
+      const float diff = z[k] - z_hat[k];
+      grad_z[k] = grad_hat[k] + commit * inv2 * diff;
+      grad_code[k] = grad_hat[k] + inv2 * (z_hat[k] - z[k]);
+    });
     const int dim = config.embed_dim;
     for (int level = cutoff - 1; level >= 0; --level) {
       const int ell = config.levels[static_cast<size_t>(level)];
@@ -254,7 +258,8 @@ struct Codec::Impl {
     gather_rows(table.data(), ids, batch * ell, config.codebook_size, dim, gathered.data());
     std::vector<float> up(z_hat.size());
     upsample(gathered.data(), batch, ell, dim, config.seq_len, up.data());
-    for (size_t i = 0; i < z_hat.size(); ++i) z_hat[i] += up[i];
+    const int n = static_cast<int>(z_hat.size());
+    parallel_for(n, 1, [&](int i) { z_hat[static_cast<size_t>(i)] += up[static_cast<size_t>(i)]; });
   }
 
   nn::Context* ctx = nullptr;

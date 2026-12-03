@@ -4,6 +4,7 @@
 #include "device.hpp"
 #include "ncm/codec.hpp"
 #include "ncm/hierarchy.hpp"
+#include "parallel.hpp"
 #include "trunk.hpp"
 
 #include "nn/error.hpp"
@@ -151,10 +152,11 @@ struct ConceptModel::Impl {
     }
     if (static_cast<int64_t>(hidden.size()) != static_cast<int64_t>(batch) * ell * width) throw nn::Error("project");
     const float* query_row = query_rows.data() + static_cast<int64_t>(level) * width;
-    for (int row = 0; row < batch * ell; ++row) {
+    const int rows = batch * ell;
+    parallel_for(rows, width, [&](int row) {
       float* dest = hidden.data() + static_cast<int64_t>(row) * width;
       for (int d = 0; d < width; ++d) dest[d] += query_row[d];
-    }
+    });
     nn::Tensor& input = hold(trunk_in, *ctx, {batch, ell, width});
     upload(input, hidden);
     return trunk->forward(input);
@@ -165,11 +167,13 @@ struct ConceptModel::Impl {
     const int width = config.d_model;
     const std::vector<float> grad_x = trunk->backward(grad_logits).to_host();
     if (static_cast<int64_t>(grad_x.size()) != static_cast<int64_t>(batch) * ell * width) throw nn::Error("project");
-    for (int d = 0; d < width; ++d) {
+    const int positions = batch * ell;
+    // Each feature sums positions from low to high. Features write distinct slots.
+    parallel_for(width, positions, [&](int d) {
       float sum = 0.f;
-      for (int row = 0; row < batch * ell; ++row) sum += grad_x[static_cast<int64_t>(row) * width + d];
+      for (int row = 0; row < positions; ++row) sum += grad_x[static_cast<int64_t>(row) * width + d];
       query_host[static_cast<size_t>(level) * static_cast<size_t>(width) + static_cast<size_t>(d)] += sum;
-    }
+    });
     if (project) {
       nn::Tensor grad(*ctx, {batch, ell, width});
       upload(grad, grad_x);

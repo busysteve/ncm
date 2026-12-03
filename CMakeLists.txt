@@ -59,18 +59,22 @@ else()
   message(STATUS "ncm backend: CUDA (${NN_SOURCE})")
 endif()
 
+find_package(Threads REQUIRED)
+
 add_library(ncm STATIC
   src/checkpoint.cpp
   src/codec.cpp
   src/data.cpp
   src/dialogue.cpp
   src/generate.cpp
+  src/hierarchy.cpp
   src/model.cpp
+  src/parallel.cpp
   src/presets.cpp
   src/train.cpp
   src/trunk.cpp
 )
-target_link_libraries(ncm PUBLIC nn)
+target_link_libraries(ncm PUBLIC nn Threads::Threads)
 target_include_directories(ncm
   PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src

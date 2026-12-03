@@ -33,6 +33,8 @@ sequenceDiagram
 
 Nested dropout picks the cutoff before the quantizer runs. The token loss and both squared-error terms see only that prefix. The straight-through estimator copies the decoder gradient onto the encoder latent. The commitment term pulls `z` toward `z_hat`. The codebook term pulls the selected rows toward `z`.
 
+Independent host indexes share one thread pool when the loop is large: nearest-code rows, span averages, repeats, residual adds, and the generator query. Level order, microbatches, cutoff draws, and corruption draws stay on the caller with the `nn` context. The trunk holds one tape, so a level finishes its backward before the next level forwards.
+
 ## Generator level
 
 ```mermaid

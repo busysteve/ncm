@@ -106,7 +106,7 @@ flowchart TD
 
 `z_hat` starts at zero. Level `k` does not quantize `z`. It quantizes the residual left by the coarser levels, after that residual has been averaged down to `ell_k` positions. The average is `downsample`: each code owns a token span from `token_span`, and those spans partition the window. When `ell_k` divides `seq_len` the spans are equal. When it does not, neighboring spans differ by one byte. The chosen codebook vector is then repeated across that same span and added into `z_hat`. The repeat is the reconstruction operator. The value that enters `z_hat` is the codebook row, not the pooled residual.
 
-Nearest-code search runs on the host. It is squared Euclidean distance, and a tie keeps the smaller index, so the same vector and table always pick the same row. The code index has no gradient. The selected row is gathered through `nn::Embedding` so the backward still has a tape. Codebook rows are initialized `N(0, 1)`.
+Nearest-code search runs on the host. It is squared Euclidean distance, and a tie keeps the smaller index, so the same vector and table always pick the same row. Independent rows of that search run together when a level has many positions. When a level has only a few positions, each row's scan is split across the vocabulary, and the chunk winners are merged from the low index upward, so a tie still keeps the smaller index. The span average, the repeat, the residual add, and the per-element split into `grad_z` and `grad_code` use the same pool. A short loop stays on the caller. The code index has no gradient. The selected row is gathered through `nn::Embedding` so the backward still has a tape. Codebook rows are initialized `N(0, 1)`.
 
 The decoder reads the whole `z_hat` and produces a logit vector per byte. The reconstruction term is `sequence_cross_entropy` of those logits against the input ids. It is a mean over the window.
 
@@ -184,7 +184,7 @@ sequenceDiagram
 
 `encode` uses every level. Nested dropout does not apply here. The clean ids are the labels for the whole stage.
 
-`z_hat` again starts at zero. For level `k` the host mean-pools it to `ell_k`, projects with a bias-free linear map when `embed_dim != d_model`, and adds a learned query row at every position. Level 0 would otherwise be a zero input. Base is the preset that projects, from 384 to 768. A `--d-model` that differs from the codec width does the same.
+`z_hat` again starts at zero. For level `k` the host mean-pools it to `ell_k`, projects with a bias-free linear map when `embed_dim != d_model`, and adds a learned query row at every position. The mean-pool and the query add run on the host pool. The query gradient sums positions from low to high for each feature, and those features run side by side. Corruption is drawn on the caller, level by level and code by code. Level 0 would otherwise be a zero input. Base is the preset that projects, from 384 to 768. A `--d-model` that differs from the codec width does the same.
 
 The trunk is bidirectional RoPE blocks, a final RMSNorm, and a bias-free linear map to `codebook_size`. RoPE positions are `0 .. ell_k-1`. They restart every level, because each forward has length `ell_k` and the trunk does not keep a cache across levels. Levels do not attend to each other.
 

@@ -1,6 +1,5 @@
 #pragma once
 
-#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -53,57 +52,13 @@ inline std::vector<float> level_weights(const std::vector<int>& levels, float al
   return weights;
 }
 
-inline void downsample(const float* src, int batch, int seq, int dim, int ell, float* dst) {
-  for (int b = 0; b < batch; ++b) {
-    for (int code = 0; code < ell; ++code) {
-      int begin = 0;
-      int end = 0;
-      token_span(code, seq, ell, begin, end);
-      const int count = end - begin;
-      float* out = dst + (static_cast<int64_t>(b) * ell + code) * dim;
-      std::fill(out, out + dim, 0.f);
-      for (int t = begin; t < end; ++t) {
-        const float* row = src + (static_cast<int64_t>(b) * seq + t) * dim;
-        for (int d = 0; d < dim; ++d) out[d] += row[d];
-      }
-      const float inv = 1.f / static_cast<float>(count);
-      for (int d = 0; d < dim; ++d) out[d] *= inv;
-    }
-  }
-}
-
-inline void upsample(const float* src, int batch, int ell, int dim, int seq, float* dst) {
-  for (int b = 0; b < batch; ++b) {
-    for (int t = 0; t < seq; ++t) {
-      const int code = code_at(t, seq, ell);
-      const float* from = src + (static_cast<int64_t>(b) * ell + code) * dim;
-      float* to = dst + (static_cast<int64_t>(b) * seq + t) * dim;
-      std::copy(from, from + dim, to);
-    }
-  }
-}
-
-inline void upsample_adjoint(const float* grad_seq, int batch, int seq, int dim, int ell,
-                             float* grad_codes) {
-  std::fill(grad_codes, grad_codes + static_cast<int64_t>(batch) * ell * dim, 0.f);
-  for (int b = 0; b < batch; ++b) {
-    for (int t = 0; t < seq; ++t) {
-      const int code = code_at(t, seq, ell);
-      const float* from = grad_seq + (static_cast<int64_t>(b) * seq + t) * dim;
-      float* to = grad_codes + (static_cast<int64_t>(b) * ell + code) * dim;
-      for (int d = 0; d < dim; ++d) to[d] += from[d];
-    }
-  }
-}
-
-inline void codebook_norm2(const float* table, int vocab, int dim, float* norm2) {
-  for (int v = 0; v < vocab; ++v) {
-    const float* row = table + static_cast<int64_t>(v) * dim;
-    double sum = 0.0;
-    for (int d = 0; d < dim; ++d) sum += static_cast<double>(row[d]) * row[d];
-    norm2[v] = static_cast<float>(sum);
-  }
-}
+// Independent codes, tokens, and codebook rows run on the host thread pool when the
+// arithmetic is large. A short call stays on the caller. Within one code the sum
+// walks that code's token span from low index to high.
+void downsample(const float* src, int batch, int seq, int dim, int ell, float* dst);
+void upsample(const float* src, int batch, int ell, int dim, int seq, float* dst);
+void upsample_adjoint(const float* grad_seq, int batch, int seq, int dim, int ell, float* grad_codes);
+void codebook_norm2(const float* table, int vocab, int dim, float* norm2);
 
 // Smaller index wins a tie, so the same vector and table always pick the same code.
 inline int nearest_code(const float* row, const float* table, const float* norm2, int vocab, int dim) {
@@ -124,13 +79,11 @@ inline int nearest_code(const float* row, const float* table, const float* norm2
   return best;
 }
 
-inline void gather_rows(const float* table, const int64_t* ids, int rows, int vocab, int dim, float* dst) {
-  for (int r = 0; r < rows; ++r) {
-    const int64_t id = ids[r];
-    if (id < 0 || id >= vocab) throw std::invalid_argument("code");
-    const float* src = table + id * static_cast<int64_t>(dim);
-    std::copy(src, src + dim, dst + static_cast<int64_t>(r) * dim);
-  }
-}
+// One code per row of `rows`. A tie keeps the smaller index, including when the
+// search itself is split across the vocabulary.
+void nearest_codes(const float* rows, const float* table, const float* norm2, int nrows, int vocab, int dim,
+                   int64_t* ids);
+
+void gather_rows(const float* table, const int64_t* ids, int rows, int vocab, int dim, float* dst);
 
 }  // namespace ncm

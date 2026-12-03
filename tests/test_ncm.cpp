@@ -7,6 +7,7 @@
 
 #include "nn/context.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -186,6 +187,59 @@ void test_hierarchy() {
 
   std::vector<float> row = {1.f, 0.f};
   check_invalid([&] { ncm::gather_rows(row.data(), std::vector<int64_t>{-1}.data(), 1, 1, 2, row.data()); }, "code");
+
+  // Large enough that the host pool runs. Results match a forward scan.
+  check_adjoint(4, 256, 64, 64);
+  std::mt19937 values(1);
+  std::uniform_real_distribution<float> unit(-1.f, 1.f);
+  constexpr int kDim = 64;
+  constexpr int kVocab = 2048;
+  std::vector<float> table(static_cast<size_t>(kVocab) * kDim);
+  for (float& value : table) value = unit(values);
+  std::copy(table.begin(), table.begin() + kDim, table.begin() + static_cast<std::ptrdiff_t>(40) * kDim);
+  std::vector<float> norm2(static_cast<size_t>(kVocab));
+  ncm::codebook_norm2(table.data(), kVocab, kDim, norm2.data());
+  for (int v = 0; v < kVocab; ++v) {
+    double sum = 0.0;
+    const float* line = table.data() + static_cast<int64_t>(v) * kDim;
+    for (int d = 0; d < kDim; ++d) sum += static_cast<double>(line[d]) * line[d];
+    CHECK(norm2[static_cast<size_t>(v)] == static_cast<float>(sum));
+  }
+  constexpr int kRows = 128;
+  std::vector<float> queries(static_cast<size_t>(kRows) * kDim);
+  for (float& value : queries) value = unit(values);
+  std::vector<int64_t> ids(static_cast<size_t>(kRows));
+  ncm::nearest_codes(queries.data(), table.data(), norm2.data(), kRows, kVocab, kDim, ids.data());
+  for (int r = 0; r < kRows; ++r) {
+    const int expect = ncm::nearest_code(queries.data() + static_cast<int64_t>(r) * kDim, table.data(), norm2.data(),
+                                         kVocab, kDim);
+    CHECK(ids[static_cast<size_t>(r)] == expect);
+  }
+  constexpr int kWide = 4096;
+  std::vector<float> wide(static_cast<size_t>(kWide) * kDim);
+  for (float& value : wide) value = unit(values);
+  std::copy(wide.begin(), wide.begin() + kDim, wide.begin() + static_cast<std::ptrdiff_t>(1000) * kDim);
+  std::vector<float> wide_norm(static_cast<size_t>(kWide));
+  ncm::codebook_norm2(wide.data(), kWide, kDim, wide_norm.data());
+  std::vector<float> few(static_cast<size_t>(2) * kDim);
+  for (float& value : few) value = unit(values);
+  std::vector<int64_t> few_ids(2);
+  ncm::nearest_codes(few.data(), wide.data(), wide_norm.data(), 2, kWide, kDim, few_ids.data());
+  for (int r = 0; r < 2; ++r) {
+    const int expect =
+        ncm::nearest_code(few.data() + static_cast<int64_t>(r) * kDim, wide.data(), wide_norm.data(), kWide, kDim);
+    CHECK(few_ids[static_cast<size_t>(r)] == expect);
+  }
+  constexpr int kGather = 4096;
+  std::vector<int64_t> gather_ids(static_cast<size_t>(kGather));
+  for (int i = 0; i < kGather; ++i) gather_ids[static_cast<size_t>(i)] = (i * 17) % kVocab;
+  std::vector<float> gathered(static_cast<size_t>(kGather) * kDim);
+  ncm::gather_rows(table.data(), gather_ids.data(), kGather, kVocab, kDim, gathered.data());
+  for (int i = 0; i < kGather; ++i) {
+    const float* src = table.data() + gather_ids[static_cast<size_t>(i)] * kDim;
+    CHECK(std::memcmp(gathered.data() + static_cast<int64_t>(i) * kDim, src, sizeof(float) * static_cast<size_t>(kDim)) ==
+          0);
+  }
 }
 
 void test_dialogue() {

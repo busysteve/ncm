@@ -85,7 +85,7 @@ A byte is the token. The codec vocab is 256 for every preset. The encoder maps a
 
 Stage two freezes the codec. The generator predicts every code of level `k` in one forward, conditioned on the resized reconstruction of the earlier levels. Levels do not attend to each other, so one forward and an immediate backward per level is the same update as one block-diagonal pass. Inside a level the attention is bidirectional. RoPE positions start again at each level. Conditioning codes are corrupted during training. The labels stay clean. Generation walks the levels from coarse to fine, samples every code in the level, then the codec decoder reads tokens from `z_hat`.
 
-Nearest-code search, the length resize, and the residual add run on the host. Embeddings, transformer blocks, the loss, and AdamW run in `nn`. Host search is `O(batch * positions * codebook_size * embed_dim)` per level. `presets::base` is a shape, not the example `./build.sh` runs.
+Nearest-code search, the length resize, the residual add, and the generator query add run on the host. Independent indexes of a large loop share a thread pool. Embeddings, transformer blocks, the loss, and AdamW run in `nn`. Host search is `O(batch * positions * codebook_size * embed_dim)` per level. Levels, microbatches, cutoff draws, and corruption draws stay on the calling thread, on the one shared context. `presets::base` is a shape, not the example `./build.sh` runs.
 
 ## Presets
 

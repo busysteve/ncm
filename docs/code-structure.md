@@ -25,7 +25,7 @@ graph TD
     Lib --> NN["libnn.a"]
 
     subgraph Modules["include/ncm and src"]
-        Hier["hierarchy.hpp<br/>spans, resize, nearest"]
+        Hier["hierarchy.hpp / hierarchy.cpp<br/>spans, resize, nearest"]
         Codec["codec.hpp / codec.cpp<br/>Codec"]
         Model["model.hpp / model.cpp<br/>ConceptModel"]
         Data["data.hpp / data.cpp<br/>Corpus"]
@@ -53,7 +53,7 @@ graph TD
 
 | Header | Source | Owns |
 |---|---|---|
-| `include/ncm/hierarchy.hpp` | inline | `code_at`, `token_span`, `level_weights`, resize, nearest code |
+| `include/ncm/hierarchy.hpp` | inline and `src/hierarchy.cpp` | `code_at`, `token_span`, `level_weights`, resize, nearest code |
 | `include/ncm/codec.hpp` | `src/codec.cpp` | Residual codebook stack and the codec step |
 | `include/ncm/model.hpp` | `src/model.cpp` | One generator forward per level, `sample`, and `complete` |
 | `include/ncm/data.hpp` | `src/data.cpp` | Wrapped byte windows |
@@ -70,4 +70,4 @@ graph TD
 
 `nn` owns every parameter tensor except the bookkeeping around the generator query, which is still an `nn::Tensor`. Device code gathers embeddings, runs the blocks, computes `sequence_cross_entropy`, and applies AdamW. Embedding backward scatters into the selected rows.
 
-The host owns the parts `nn` does not expose as layers: choosing the nearest code, repeating a code out to `seq_len`, averaging a span down to `ell_k`, adding the residual, adding the per-level query, and argmax. Codec training builds `z_hat` from `Embedding::forward_indices(...).to_host()` so the decoder sees the gathered activation and the backward still has a tape. `encode` and the generator read float32 codebook rows on the host. The codec is frozen there.
+The host owns the parts `nn` does not expose as layers: choosing the nearest code, repeating a code out to `seq_len`, averaging a span down to `ell_k`, adding the residual, adding the per-level query, and argmax. Independent indexes of those loops share one process-wide pool in `src/parallel.cpp` when the loop has at least two indexes and on the order of 32768 arithmetic operations. A shorter loop stays on the caller. A loop entered from a worker stays on that worker, so the pool never waits on itself. Each upsample adjoint sums one code's token span from low index to high and writes only that row. Codec training builds `z_hat` from `Embedding::forward_indices(...).to_host()` so the decoder sees the gathered activation and the backward still has a tape. `encode` and the generator read float32 codebook rows on the host. The codec is frozen there. `nn` calls, level order, microbatches, `sample_cutoff`, and `corrupt_codes` stay on the calling thread.
