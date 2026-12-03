@@ -22,6 +22,7 @@ struct Options {
   std::filesystem::path model;
   float temperature = 0.8f;
   int top_k = 16;
+  int candidates = 16;
   uint32_t seed = 1;
   std::string once;
   bool has_once = false;
@@ -49,6 +50,7 @@ void usage() {
       "  --model DIR         directory with codec.bin and model.bin\n"
       "  --temperature FLOAT 0 is greedy (default 0.8)\n"
       "  --top-k N           0 keeps every code (default 16)\n"
+      "  --candidates N      MBR samples. 1 is one draw (default 16)\n"
       "  --seed N            sampling rng (default 1)\n"
       "  --once TEXT         one reply, then exit\n"
       "  --plain             continue TEXT with no User / Assistant tags\n"
@@ -70,6 +72,8 @@ Options parse(int argc, char** argv) {
       opt.temperature = ncm_example::parse_float(ncm_example::need(argc, argv, i, "temperature"), "temperature");
     } else if (arg == "--top-k") {
       opt.top_k = ncm_example::parse_int(ncm_example::need(argc, argv, i, "top_k"), "top_k", 0);
+    } else if (arg == "--candidates") {
+      opt.candidates = ncm_example::parse_int(ncm_example::need(argc, argv, i, "candidates"), "candidates", 1);
     } else if (arg == "--seed") {
       opt.seed = ncm_example::parse_seed(ncm_example::need(argc, argv, i, "seed"));
     } else if (arg == "--once") {
@@ -136,7 +140,7 @@ void print_reply(const std::string& reply, Style style) {
 }
 
 void answer(ncm::ConceptModel& model, ncm::Codec& codec, std::vector<Turn>& history, const std::string& line,
-            Style style, const ncm::SampleConfig& sample, std::mt19937& rng, bool commit) {
+            Style style, const ncm::SampleConfig& sample, int candidates, std::mt19937& rng, bool commit) {
   std::vector<Turn> kept = history;
   std::string prompt = build_prompt(kept, line, style);
   const int seq = model.config().seq_len;
@@ -146,7 +150,8 @@ void answer(ncm::ConceptModel& model, ncm::Codec& codec, std::vector<Turn>& hist
     prompt = build_prompt(kept, line, style);
   }
   if (prompt.empty() || prompt.size() > budget) throw std::invalid_argument("seq_len");
-  const std::vector<int64_t> ids = model.complete(codec, prompt, sample, rng);
+  const std::vector<int64_t> ids = ncm::mbr_complete(model, codec, prompt, sample, candidates,
+                                                     style == Style::Plain, style == Style::ChatML, rng);
   const std::string window = ncm::bytes_from_ids(ids);
   const std::string reply = style == Style::ChatML ? ncm::chatml_continuation(window, prompt.size())
                                                    : ncm::continuation(window, prompt.size(), style == Style::Plain);
@@ -177,7 +182,7 @@ int main(int argc, char** argv) {
     std::mt19937 rng(opt.seed);
     std::vector<Turn> history;
     if (opt.has_once) {
-      answer(model, codec, history, opt.once, style_of(opt), sample, rng, false);
+      answer(model, codec, history, opt.once, style_of(opt), sample, opt.candidates, rng, false);
       return 0;
     }
     std::string line;
@@ -193,7 +198,7 @@ int main(int argc, char** argv) {
         continue;
       }
       try {
-        answer(model, codec, history, line, style_of(opt), sample, rng, true);
+        answer(model, codec, history, line, style_of(opt), sample, opt.candidates, rng, true);
       } catch (const std::exception& error) {
         std::fprintf(stderr, "chat: %s\n", error.what());
       }

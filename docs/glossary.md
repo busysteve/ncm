@@ -30,6 +30,10 @@ How many leading levels the codec uses on one step. `nested_dropout` 0 always se
 
 One codebook and one length `ell_k`. Lengths are strictly increasing and the last length is `seq_len`. The generator predicts a level from all coarser levels, then appends it.
 
+### Minimum Bayes risk
+
+The pick among several sampled replies. Each reply is scored by its mean chrF against the others, and the highest score wins. chrF uses character n-grams of order 1 through 6 with beta 2. A tie keeps the earlier sample. `chat` uses this through `--candidates`. Temperature 0 samples once.
+
 ### Nested dropout
 
 Training the codec on a random prefix of the hierarchy so a coarse `z_hat` still decodes. See [cutoff](#cutoff).

@@ -79,6 +79,8 @@ The level weight is `w_k = ell_k^(-alpha) / sum_j ell_j^(1 - alpha)`. Alpha 0 gi
 
 `complete` is the prompted form of that loop. `batch_size` must be 1. An empty prompt throws `text`. A prompt whose length is `seq_len` or more throws `seq_len`. A byte at or above the codec `vocab_size` throws `byte`. The prompt is written at the start of one window. The remaining positions are spaces when the vocabulary includes byte 32, and 0 otherwise. `encode` reads that window. A code whose `token_span` ends at or before the prompt length keeps the encoded id. A code that crosses the boundary is sampled. `decode` then returns `seq_len` token ids. The caller takes the suffix with `continuation`.
 
+`mbr_complete` runs that draw `candidates` times and returns one window. The reply of each window is `chatml_continuation` when `chatml` is set, and `continuation` otherwise. `chrf` scores a reply against each other reply. The window with the highest mean score is kept. A tie keeps the earlier draw. `chrf` is character n-gram F-score, orders 1 through 6, beta 2. The candidate is the hypothesis and the other reply is the reference. This is the minimum Bayes risk pick in Kumbong et al., Appendix F.4. `candidates` below 1 throws `candidates`. `plain` and `chatml` together throw `chatml`. Temperature 0, and `candidates` 1, call `complete` once. `mbr_select` is the same pick on a list of strings. An empty list throws `candidates`. One string returns 0.
+
 ## Trainers
 
 Header: `ncm/train.hpp`
@@ -173,7 +175,7 @@ Errors print `train_data: <reason>` and the process exits 1. The reason is `json
 
 ## Talk to a trained model
 
-`examples/chat.cpp` loads `codec.bin` and `model.bin` from a `train_data` or `finetune` directory and continues a transcript with `complete`. It is a separate program from `ncm_tests`. The walkthrough is [examples/chat.md](examples/chat.md).
+`examples/chat.cpp` loads `codec.bin` and `model.bin` from a `train_data` or `finetune` directory and continues a transcript with `mbr_complete`. It is a separate program from `ncm_tests`. The walkthrough is [examples/chat.md](examples/chat.md).
 
 ```bash
 cmake --build build -j --target chat
@@ -188,9 +190,9 @@ cmake --build build -j --target chat
 
 The prompt has to fit in the `reply_room` budget above. `chat` drops the oldest completed turn until it does. A line past that budget prints `chat: seq_len` and leaves the transcript as it was. In `--once` mode that case exits 1. An interactive error stays in the session and prints `you>` again.
 
-Defaults are `--temperature 0.8`, `--top-k 16`, and `--seed 1`. Temperature `0` is greedy. `--top-k` `0` keeps every code, and a positive value has to be at most the codebook size (64, 512, 2048, or 4096). `--help` prints the flags and exits 0.
+Defaults are `--temperature 0.8`, `--top-k 16`, `--seed 1`, and `--candidates 16`. Temperature `0` is greedy. `--top-k` `0` keeps every code, and a positive value has to be at most the codebook size (64, 512, 2048, or 4096). `--candidates` is how many replies `mbr_complete` draws. The printed reply is the one with the highest mean chrF to the others. `1` is a single draw. Temperature `0` also draws once. `--help` prints the flags and exits 0.
 
-Errors print `chat: <reason>`. The reason is `model`, `prompt`, `chatml`, `seq_len`, `byte`, `top_k`, or `temperature`. A failure before the prompt loop, including a bad `--model` or an empty `--once`, exits 1.
+Errors print `chat: <reason>`. The reason is `model`, `prompt`, `chatml`, `seq_len`, `byte`, `top_k`, `temperature`, or `candidates`. A failure before the prompt loop, including a bad `--model` or an empty `--once`, exits 1.
 
 ## Fine-tune an existing checkpoint
 

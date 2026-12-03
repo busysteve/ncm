@@ -48,7 +48,7 @@ cmake --build build -j --target finetune
 
 `train_tiny` is the acceptance example. It trains `presets::tiny` for eight codec steps and eight generator steps, checks that both losses are finite, writes `ncm-tiny/codec.bin` and `ncm-tiny/model.bin`, and generates one sequence. It does not require the loss to fall. Run it from the repository root. `generate` loads that directory. Walkthroughs: [train_tiny](examples/train_tiny.md), [generate](examples/generate.md).
 
-`train_data` trains both stages from a JSON dialogue file or a ChatML file and writes `codec.bin` and `model.bin`. `--layers`, `--d-model`, `--heads`, and `--d-ff` replace those fields of the generator. `--resume-codec` and `--resume-model` continue those checkpoints in `--out`. `chat` continues a `User:` / `Assistant:` transcript from that directory, or a ChatML transcript with `--chatml`. `finetune` keeps training it on more JSON or ChatML and writes a new directory. Walkthroughs: [train_data](examples/train_data.md), [chat](examples/chat.md), [finetune](examples/finetune.md). Program and library details are in [USAGE.md](USAGE.md). Terms are in [docs/glossary.md](docs/glossary.md). The source layout is in [docs/code-structure.md](docs/code-structure.md). The codec step and one generator level are in [docs/architecture.md](docs/architecture.md).
+`train_data` trains both stages from a JSON dialogue file or a ChatML file and writes `codec.bin` and `model.bin`. `--layers`, `--d-model`, `--heads`, and `--d-ff` replace those fields of the generator. `--resume-codec` and `--resume-model` continue those checkpoints in `--out`. `chat` continues a `User:` / `Assistant:` transcript from that directory, or a ChatML transcript with `--chatml`, and picks the reply by minimum Bayes risk over `--candidates` samples. `finetune` keeps training it on more JSON or ChatML and writes a new directory. Walkthroughs: [train_data](examples/train_data.md), [chat](examples/chat.md), [finetune](examples/finetune.md). Program and library details are in [USAGE.md](USAGE.md). Terms are in [docs/glossary.md](docs/glossary.md). The source layout is in [docs/code-structure.md](docs/code-structure.md). The codec step and one generator level are in [docs/architecture.md](docs/architecture.md).
 
 ## Layout
 
@@ -60,7 +60,7 @@ include/ncm/data.hpp        byte windows
 include/ncm/dialogue.hpp    JSON exchanges, prose, and ChatML documents
 include/ncm/presets.hpp     tiny, small, medium, base, AdamW groups
 include/ncm/train.hpp       learning-rate schedule and both trainers
-include/ncm/generate.hpp    bytes from token ids, reply suffix
+include/ncm/generate.hpp    bytes from token ids, reply suffix, MBR pick
 src/codec.cpp               quantize, straight-through step, codec checkpoint
 src/model.cpp               level forward, corruption, sample, prompted complete
 src/trunk.cpp               transformer blocks, final norm, optional head
@@ -69,7 +69,7 @@ src/data.cpp                wrapped byte windows
 src/dialogue.cpp            JSON dialogue parser and ChatML documents
 src/train.cpp               warmup/cosine schedule and the fit loops
 src/checkpoint.cpp          little-endian NCM1 file
-src/generate.cpp            bytes_from_ids, continuation, ChatML reply cut, reply room
+src/generate.cpp            bytes_from_ids, continuation, ChatML reply cut, reply room, chrF, MBR
 examples/train_tiny.cpp     acceptance train and generate
 examples/generate.cpp       load ncm-tiny and sample
 examples/train_data.cpp     train both stages from JSON, or resume either checkpoint

@@ -32,7 +32,7 @@ graph TD
         Dialogue["dialogue.hpp / dialogue.cpp<br/>JSON exchanges"]
         Presets["presets.hpp / presets.cpp<br/>tiny, small, medium, base"]
         Train["train.hpp / train.cpp<br/>CodecTrainer, ConceptTrainer"]
-        Gen["generate.hpp / generate.cpp<br/>bytes and reply suffix"]
+        Gen["generate.hpp / generate.cpp<br/>bytes, reply suffix, MBR"]
         Trunk["src/trunk.cpp<br/>blocks, norm, head"]
         Ckpt["src/checkpoint.cpp<br/>NCM1"]
     end
@@ -60,7 +60,7 @@ graph TD
 | `include/ncm/dialogue.hpp` | `src/dialogue.cpp` | JSON exchanges, prose, ChatML documents, and the rendered bytes |
 | `include/ncm/presets.hpp` | `src/presets.cpp` | Preset configs, `named`, `parameter_count`, `adamw_groups` |
 | `include/ncm/train.hpp` | `src/train.cpp` | `learning_rate_at` and both `fit` loops |
-| `include/ncm/generate.hpp` | `src/generate.cpp` | `bytes_from_ids`, `continuation`, `chatml_continuation`, `reply_room` |
+| `include/ncm/generate.hpp` | `src/generate.cpp` | `bytes_from_ids`, `continuation`, `chatml_continuation`, `reply_room`, `chrf`, `mbr_select`, `mbr_complete` |
 
 `src/trunk.hpp` is private. A trunk is `nn::TransformerBlock`s, a final norm, and an optional `nn::Linear` head. The block spec sets `causal` false and bias false. `use_rope` selects RMSNorm. Otherwise the norm is LayerNorm. One `backward` consumes the one cached `forward`.
 

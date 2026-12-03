@@ -76,6 +76,8 @@ you> /quit
 
 Completed turns are stored as `User: ...\nAssistant: ...\n`. The next prompt is that transcript, then `User: `, the line you typed, a newline, and `Assistant:`. The model fills one window of `seq_len` bytes. Codes whose token span lies inside the prompt stay on the codec encoding of that prompt. Codes that cross into the reply are sampled. The codec decoder then reads the window, and the reply is the suffix.
 
+`--candidates` draws that window more than once. The printed reply is the sample with the highest mean chrF against the other replies. That is minimum Bayes risk selection. The default is 16, the candidate count Kumbong et al. use for XSum. `--candidates 1` is one draw. Temperature `0` is also one draw, because every code is the argmax.
+
 Sampling stops the printed reply at a newline followed by `User:`. A NUL ends it as well. The window still has a fixed length, so a long reply is cut when the window ends. `reply_room` keeps a quarter of the window for that suffix, and at least 8 bytes when `seq_len` is at least 16. On `tiny` that budget is 8 bytes of reply and 24 bytes of prompt. On `small` it is 32 and 96. On `medium` it is 128 and 384. On `base` it is 256 and 768.
 
 `chat` drops the oldest completed turn until the prompt fits. A line that still does not fit prints `chat: seq_len` and leaves the transcript unchanged. In `--once` mode that same case exits 1.
@@ -95,6 +97,7 @@ Temperature `0` is greedy. `--top-k` keeps that many codebook rows, and `0` keep
 | `--model DIR` | | directory with `codec.bin` and `model.bin` |
 | `--temperature FLOAT` | 0.8 | `0` is greedy |
 | `--top-k N` | 16 | `0` keeps every code |
+| `--candidates N` | 16 | MBR samples. `1` is one draw |
 | `--seed N` | 1 | sampling rng |
 | `--once TEXT` | | one reply, then exit |
 | `--plain` | | prompt is the line, with no `User:` / `Assistant:` tags |
@@ -113,5 +116,6 @@ Errors print `chat: <reason>` on stderr. In an interactive session the process s
 | `byte` | a prompt byte is outside the codec vocabulary |
 | `top_k` | `--top-k` is larger than the codebook |
 | `temperature` | the value is negative or not finite |
+| `candidates` | `--candidates` is below 1 |
 
 Training flags stay on `train_data`. `--resume-codec` and `--resume-model` keep training the checkpoints in that directory. To train them into a new directory, see [finetune](finetune.md). Library details are in [USAGE.md](../USAGE.md).

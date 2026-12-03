@@ -18,6 +18,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -294,6 +295,24 @@ void test_dialogue() {
   check_invalid([&] { ncm::load_chatml(chatml_path); }, "chatml");
 }
 
+void test_mbr() {
+  CHECK(ncm::chrf("", "") == 1.f);
+  CHECK(ncm::chrf("", "a") == 0.f);
+  CHECK(ncm::chrf("a", "") == 0.f);
+  CHECK(std::fabs(ncm::chrf("abcdef", "abcdef") - 1.f) < 1e-6f);
+  CHECK(std::fabs(ncm::chrf("aa", "aa") - (1.f / 3.f)) < 1e-5f);
+  CHECK(ncm::chrf("abcdef", "uvwxyz") == 0.f);
+  CHECK(std::fabs(ncm::chrf("abcdef", "abc") - (115.f / 304.f)) < 1e-5f);
+  CHECK(std::fabs(ncm::chrf("abc", "abcdef") - (115.f / 526.f)) < 1e-5f);
+
+  CHECK(ncm::mbr_select({"only"}) == 0);
+  CHECK(ncm::mbr_select({"abcdef", "abcdef"}) == 0);
+  CHECK(ncm::mbr_select({"zzzzzz", "abcdef", "abcdef"}) == 1);
+  CHECK(ncm::mbr_select({"abcdef", "zzzzzz", "abcdef"}) == 0);
+  CHECK(ncm::mbr_select({"abc", "abcdef", "abcdef"}) == 1);
+  check_invalid([] { ncm::mbr_select({}); }, "candidates");
+}
+
 void test_validate() {
   check_invalid([] { ncm::presets::tiny(1); }, "vocab_size");
   const ncm::Spec tiny = ncm::presets::tiny();
@@ -488,6 +507,30 @@ void test_modules(nn::Context& ctx) {
   const std::string window = ncm::bytes_from_ids(completed);
   CHECK(ncm::continuation(window, prompt.size(), true).size() == window.size() - prompt.size());
 
+  check_invalid([&] { ncm::mbr_complete(model_a, codec, prompt, prompted, 0, false, false, complete_rng); },
+                "candidates");
+  check_invalid([&] { ncm::mbr_complete(model_a, codec, prompt, prompted, 2, true, true, complete_rng); }, "chatml");
+  std::mt19937 mbr_once(4);
+  CHECK(ncm::mbr_complete(model_a, codec, prompt, prompted, 1, true, false, mbr_once) == completed);
+  prompted.temperature = 0.8f;
+  prompted.top_k = 4;
+  constexpr int kDraws = 4;
+  std::mt19937 mbr_rng(11);
+  std::mt19937 loop_rng(11);
+  const std::vector<int64_t> picked =
+      ncm::mbr_complete(model_a, codec, prompt, prompted, kDraws, false, false, mbr_rng);
+  std::vector<std::string> replies;
+  std::vector<std::vector<int64_t>> windows;
+  for (int draw = 0; draw < kDraws; ++draw) {
+    std::vector<int64_t> ids = model_a.complete(codec, prompt, prompted, loop_rng);
+    replies.push_back(ncm::continuation(ncm::bytes_from_ids(ids), prompt.size(), false));
+    windows.push_back(std::move(ids));
+  }
+  CHECK(picked == windows[ncm::mbr_select(replies)]);
+  prompted.temperature = 0.f;
+  std::mt19937 greedy_mbr(4);
+  CHECK(ncm::mbr_complete(model_a, codec, prompt, prompted, kDraws, true, false, greedy_mbr) == completed);
+
   std::filesystem::remove_all(dir);
   std::printf("codec_step %.6f model_step %.6f\n", step.loss, model_step.loss);
 }
@@ -498,6 +541,7 @@ int main() {
   try {
     test_hierarchy();
     test_dialogue();
+    test_mbr();
     test_validate();
     nn::Context ctx;
 #ifdef NCM_NN_ACTIVATION_DTYPE

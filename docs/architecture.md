@@ -61,3 +61,7 @@ The conditioning vector for level 0 is only the learned query. Later levels also
 ## Prompted window
 
 `complete` fills the same window with a prefix locked in place. The prompt bytes occupy the start of the window, and the tail is a pad the encoder can see. `encode` produces a code for every level. A code whose token span ends at or before the prompt length is copied from that encoding. A code that also covers reply bytes is sampled, so the reply can start on a shared code. The decoder still reads the whole window. The reply is the suffix after the prompt.
+
+## Minimum Bayes risk
+
+`mbr_complete` draws several of those windows and keeps one. The scored text is the reply suffix, cut by `continuation` or `chatml_continuation`. The utility is `chrf`: character n-grams of order 1 through 6, beta 2, with the candidate as the hypothesis. Each candidate's score is its mean utility against the other candidates. The highest mean wins, and a tie keeps the earlier draw. Kumbong et al. describe this pick in Appendix F.4. Temperature 0 draws one window, because every code is the argmax.
