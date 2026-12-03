@@ -19,8 +19,9 @@ namespace presets {
 
 Spec tiny(int vocab_size = 256);
 Spec small(int vocab_size = 256);
+Spec medium(int vocab_size = 256);
 Spec base(int vocab_size = 256);
-// tiny, small, or base. Any other name throws preset.
+// tiny, small, medium, or base. Any other name throws preset.
 Spec named(const std::string& name, int vocab_size = 256);
 
 }  // namespace presets

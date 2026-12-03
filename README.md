@@ -58,7 +58,7 @@ include/ncm/codec.hpp       residual VQ-VAE codec
 include/ncm/model.hpp       concept generator
 include/ncm/data.hpp        byte windows
 include/ncm/dialogue.hpp    JSON exchanges, prose, and ChatML documents
-include/ncm/presets.hpp     tiny, small, base, AdamW groups
+include/ncm/presets.hpp     tiny, small, medium, base, AdamW groups
 include/ncm/train.hpp       learning-rate schedule and both trainers
 include/ncm/generate.hpp    bytes from token ids, reply suffix
 src/codec.cpp               quantize, straight-through step, codec checkpoint
@@ -89,20 +89,22 @@ Nearest-code search, the length resize, and the residual add run on the host. Em
 
 ## Presets
 
-`ncm::presets::tiny`, `small`, and `base` return a codec config and a generator config. `vocab_size` defaults to 256 and must be at least 2. Commitment cost is 0.25. Level-weight alpha is 0, so each code position has an equal share of the generator loss. The decoder and the generator use RoPE and RMSNorm. The encoder uses learned absolute positions and LayerNorm. Bias is off. The activation is SwiGLU. Attention is bidirectional.
+`ncm::presets::tiny`, `small`, `medium`, and `base` return a codec config and a generator config. `vocab_size` defaults to 256 and must be at least 2. Commitment cost is 0.25. Level-weight alpha is 0, so each code position has an equal share of the generator loss. The decoder and the generator use RoPE and RMSNorm. The encoder uses learned absolute positions and LayerNorm. Bias is off. The activation is SwiGLU. Attention is bidirectional.
 
 | Preset | Seq | Embed | Codebook | Levels | Enc / dec | Codec heads | Codec `d_ff` | Nested dropout |
 |---|---:|---:|---:|---|---:|---:|---:|---:|
 | tiny | 32 | 64 | 64 | 4, 8, 16, 32 | 1 / 1 | 4 | 128 | 0.5 |
 | small | 128 | 256 | 512 | 8, 16, 32, 48, 64, 96, 128 | 2 / 2 | 8 | 512 | 0.3 |
+| medium | 512 | 512 | 2048 | 8, 16, 32, 64, 128, 192, 256, 384, 512 | 3 / 2 | 8 | 1024 | 0.3 |
 | base | 1024 | 384 | 4096 | 8, 16, 32, 64, 128, 192, 256, 384, 512, 768, 1024 | 4 / 2 | 6 | 1024 | 0.3 |
 
 | Preset | Layers | `d_model` | Heads | `d_ff` | Dropout | Corruption | RoPE theta | Codec parameters | Model parameters |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | tiny | 2 | 64 | 4 | 128 | 0 | 0.1 | 1e4 | 133696 | 86592 |
 | small | 6 | 256 | 8 | 512 | 0.1 | 0.1 | 1e4 | 3706624 | 4068352 |
+| medium | 8 | 512 | 8 | 1024 | 0.1 | 0.1 | 1e4 | 23078400 | 22033408 |
 | base | 12 | 768 | 12 | 2048 | 0.1 | 0.05 | 1e5 | 28516992 | 88402944 |
 
-`train_tiny` prints these counts from `parameter_count`. Tiny and small generators have `d_model == embed_dim`, so they have no projection. Base projects 384 to 768. Float32 storage is four bytes per parameter: 0.53 MB and 0.35 MB for tiny, 14.83 MB and 16.27 MB for small, and 114.07 MB and 353.61 MB for base, codec then generator. Gradients are a second buffer of the same size. AdamW keeps a first and second moment on top of that, and those moments are not in the checkpoint.
+`train_tiny` prints these counts from `parameter_count`. Tiny, small, and medium generators have `d_model == embed_dim`, so they have no projection. Base projects 384 to 768. Float32 storage is four bytes per parameter: 0.53 MB and 0.35 MB for tiny, 14.83 MB and 16.27 MB for small, 92.31 MB and 88.13 MB for medium, and 114.07 MB and 353.61 MB for base, codec then generator. Gradients are a second buffer of the same size. AdamW keeps a first and second moment on top of that, and those moments are not in the checkpoint.
 
 Released under [CC0](LICENSE).

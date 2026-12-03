@@ -30,7 +30,7 @@ graph TD
         Model["model.hpp / model.cpp<br/>ConceptModel"]
         Data["data.hpp / data.cpp<br/>Corpus"]
         Dialogue["dialogue.hpp / dialogue.cpp<br/>JSON exchanges"]
-        Presets["presets.hpp / presets.cpp<br/>tiny, small, base"]
+        Presets["presets.hpp / presets.cpp<br/>tiny, small, medium, base"]
         Train["train.hpp / train.cpp<br/>CodecTrainer, ConceptTrainer"]
         Gen["generate.hpp / generate.cpp<br/>bytes and reply suffix"]
         Trunk["src/trunk.cpp<br/>blocks, norm, head"]

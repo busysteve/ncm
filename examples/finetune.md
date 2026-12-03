@@ -37,7 +37,7 @@ The file has the same shape as a [`train_data`](train_data.md) file. Use text yo
 
 The default peak learning rate is `1e-4`. Warmup defaults to 0. The cosine floor is one tenth of `--lr`. With `--warmup 0` the first step is already on the cosine, and the last step of that stage is the floor. Each step line starts with the local time `YYYY-MM-DD hh:mm:ss.sss`.
 
-The reply is checked before training. The prompt has to fit in `seq_len` after `reply_room` bytes are left for the suffix. On a `tiny` checkpoint that budget is 24 bytes of prompt, so a harbor question fails with `seq_len` and nothing is written. Pass a short `--prompt`, or fine-tune a `small` or `base` checkpoint.
+The reply is checked before training. The prompt has to fit in `seq_len` after `reply_room` bytes are left for the suffix. On a `tiny` checkpoint that budget is 24 bytes of prompt, so a harbor question fails with `seq_len` and nothing is written. Pass a short `--prompt`, or fine-tune a `small`, `medium`, or `base` checkpoint.
 
 After the save the process prints:
 

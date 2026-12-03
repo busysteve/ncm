@@ -55,6 +55,7 @@ int main() {
   try {
     print_counts("tiny", ncm::presets::tiny());
     print_counts("small", ncm::presets::small());
+    print_counts("medium", ncm::presets::medium());
     print_counts("base", ncm::presets::base());
 
     const std::filesystem::path dir = "ncm-tiny";

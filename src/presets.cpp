@@ -111,6 +111,11 @@ Spec small(int vocab_size) {
                    10000.f, 0.1f, 0.3f);
 }
 
+Spec medium(int vocab_size) {
+  return make_spec(vocab_size, 512, 512, 2048, {8, 16, 32, 64, 128, 192, 256, 384, 512}, 3, 2, 8, 1024, 8, 512, 8,
+                   1024, 0.1f, 10000.f, 0.1f, 0.3f);
+}
+
 Spec base(int vocab_size) {
   return make_spec(vocab_size, 1024, 384, 4096, {8, 16, 32, 64, 128, 192, 256, 384, 512, 768, 1024}, 4, 2, 6, 1024,
                    12, 768, 12, 2048, 0.1f, 100000.f, 0.05f, 0.3f);
@@ -119,6 +124,7 @@ Spec base(int vocab_size) {
 Spec named(const std::string& name, int vocab_size) {
   if (name == "tiny") return tiny(vocab_size);
   if (name == "small") return small(vocab_size);
+  if (name == "medium") return medium(vocab_size);
   if (name == "base") return base(vocab_size);
   throw std::invalid_argument("preset");
 }

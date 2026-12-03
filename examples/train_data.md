@@ -70,7 +70,7 @@ The keeper rings the bell at dawn.<|im_end|>
   --preset small --codec-steps 50 --steps 50
 ```
 
-`small` has a 128-byte window, which holds a short question and a short reply. `tiny` is 32 bytes. A full harbor question does not fit in `tiny`, so [`chat`](chat.md) on a tiny checkpoint needs a short line such as `Hi`. `base` is 1024 bytes. The host nearest-code search grows with the codebook, so `base` is the large preset.
+`small` has a 128-byte window, which holds a short question and a short reply. `tiny` is 32 bytes. A full harbor question does not fit in `tiny`, so [`chat`](chat.md) on a tiny checkpoint needs a short line such as `Hi`. `medium` is 512 bytes. `base` is 1024 bytes. The host nearest-code search grows with the codebook, so `base` is the large preset.
 
 The run prints the turn count, the byte count, the preset, and `seq_len`, then a `codec` line and a `model` line. A resumed file adds `codec resumed` or `model resumed` after `seq_len`. A size flag adds `spec layers=<n> d_model=<n> heads=<n> d_ff=<n>` after `seq_len`. `--codec-steps 0` prints `codec frozen`. `--steps 0` prints `model frozen`. Steps use the same log as the library trainers. Each of those lines starts with the local time `YYYY-MM-DD hh:mm:ss.sss`. The last step writes both files, and `--ckpt-every` writes during the run. AdamW moments are not stored.
 
@@ -131,7 +131,7 @@ A resumed model with a positive `--codec-steps` and no `--resume-codec` fails wi
 | `--json FILE` | | dialogue JSON |
 | `--chatml FILE` | | ChatML documents, instead of `--json` |
 | `--out DIR` | | directory for `codec.bin` and `model.bin` |
-| `--preset NAME` | `tiny` | `tiny`, `small`, or `base`. A resumed file has to match it and the size flags |
+| `--preset NAME` | `tiny` | `tiny`, `small`, `medium`, or `base`. A resumed file has to match it and the size flags |
 | `--layers N` | preset | generator layers, at least 1 |
 | `--d-model N` | preset | generator width |
 | `--heads N` | preset | generator heads |
@@ -162,7 +162,7 @@ Errors print `train_data: <reason>` on stderr and the process exits 1.
 | `json` | neither `--json` nor `--chatml` was passed, or `--json` is not a file or not dialogue JSON this program reads |
 | `chatml` | `--chatml` and `--json` are both set, the file is missing or empty, or it is not ChatML |
 | `out` | `--out` is missing or is a file |
-| `preset` | the name is not `tiny`, `small`, or `base`, or a resumed checkpoint does not match `--preset` and the size flags |
+| `preset` | the name is not `tiny`, `small`, `medium`, or `base`, or a resumed checkpoint does not match `--preset` and the size flags |
 | `layers` | `--layers` is below 1 |
 | `d-model` | `--d-model` is below 1 |
 | `heads` | `--heads` is below 1 |

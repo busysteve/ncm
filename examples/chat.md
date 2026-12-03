@@ -76,7 +76,7 @@ you> /quit
 
 Completed turns are stored as `User: ...\nAssistant: ...\n`. The next prompt is that transcript, then `User: `, the line you typed, a newline, and `Assistant:`. The model fills one window of `seq_len` bytes. Codes whose token span lies inside the prompt stay on the codec encoding of that prompt. Codes that cross into the reply are sampled. The codec decoder then reads the window, and the reply is the suffix.
 
-Sampling stops the printed reply at a newline followed by `User:`. A NUL ends it as well. The window still has a fixed length, so a long reply is cut when the window ends. `reply_room` keeps a quarter of the window for that suffix, and at least 8 bytes when `seq_len` is at least 16. On `tiny` that budget is 8 bytes of reply and 24 bytes of prompt. On `small` it is 32 and 96. On `base` it is 256 and 768.
+Sampling stops the printed reply at a newline followed by `User:`. A NUL ends it as well. The window still has a fixed length, so a long reply is cut when the window ends. `reply_room` keeps a quarter of the window for that suffix, and at least 8 bytes when `seq_len` is at least 16. On `tiny` that budget is 8 bytes of reply and 24 bytes of prompt. On `small` it is 32 and 96. On `medium` it is 128 and 384. On `base` it is 256 and 768.
 
 `chat` drops the oldest completed turn until the prompt fits. A line that still does not fit prints `chat: seq_len` and leaves the transcript unchanged. In `--once` mode that same case exits 1.
 
@@ -84,7 +84,7 @@ With `--plain`, a completed turn is the line, the reply, and a newline. The next
 
 `--chatml` matches a model trained with `--chatml`. A completed turn is `<|im_start|>user`, a newline, the line, `<|im_end|>`, a newline, `<|im_start|>assistant`, a newline, the reply, and `<|im_end|>`. The next prompt ends at `<|im_start|>assistant` and a newline. A decoded `<|im_end|>` or `<|im_start|>` ends the reply and is left off. A NUL ends it as well. A leading space stays. `--chatml` together with `--plain` fails with `chatml`.
 
-Temperature `0` is greedy. `--top-k` keeps that many codebook rows, and `0` keeps every row. `--top-k` has to be at most the preset codebook size: 64, 512, or 4096.
+Temperature `0` is greedy. `--top-k` keeps that many codebook rows, and `0` keeps every row. `--top-k` has to be at most the preset codebook size: 64, 512, 2048, or 4096.
 
 ## Flags
 

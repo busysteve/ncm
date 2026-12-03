@@ -79,7 +79,7 @@ void usage() {
       "  --json FILE         dialogue JSON or JSON lines\n"
       "  --chatml FILE       ChatML documents. A blank line separates them.\n"
       "  --out DIR           directory for codec.bin and model.bin\n"
-      "  --preset NAME       tiny, small, or base (default tiny)\n"
+      "  --preset NAME       tiny, small, medium, or base (default tiny)\n"
       "  --layers N          generator layers (default: the preset)\n"
       "  --d-model N         generator width (default: the preset)\n"
       "  --heads N           generator heads (default: the preset)\n"

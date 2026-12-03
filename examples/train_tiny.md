@@ -1,6 +1,6 @@
 # How to run train_tiny
 
-`train_tiny` is the acceptance example in [`train_tiny.cpp`](train_tiny.cpp). It prints parameter counts for `tiny`, `small`, and `base`, trains `presets::tiny` for eight codec steps and eight generator steps, writes `ncm-tiny/codec.bin` and `ncm-tiny/model.bin`, and generates one sequence of 32 bytes. The losses only have to be finite. It takes no arguments. It is a separate program from `ncm_tests`.
+`train_tiny` is the acceptance example in [`train_tiny.cpp`](train_tiny.cpp). It prints parameter counts for `tiny`, `small`, `medium`, and `base`, trains `presets::tiny` for eight codec steps and eight generator steps, writes `ncm-tiny/codec.bin` and `ncm-tiny/model.bin`, and generates one sequence of 32 bytes. The losses only have to be finite. It takes no arguments. It is a separate program from `ncm_tests`.
 
 Build from the repository root. Requirements are in the [README](../README.md).
 
@@ -43,4 +43,4 @@ The run uses `presets::tiny`. The schedule is fixed, and the learning rate stays
 
 AdamW uses beta1 `0.9`, beta2 `0.95`, and epsilon `1e-8`. The codec is set to `eval` before the generator trains. The sample uses temperature `0.8` and `top_k` 16.
 
-`base` is constructed only long enough to count its parameters. The host nearest-code search for that preset is much larger than this example.
+`medium` and `base` are constructed only long enough to count their parameters. The host nearest-code search for `base` is much larger than this example.

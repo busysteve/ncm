@@ -239,11 +239,13 @@ void test_dialogue() {
 
   CHECK(ncm::presets::named("tiny").codec.seq_len == 32);
   CHECK(ncm::presets::named("small").model.num_layers == 6);
+  CHECK(ncm::presets::named("medium").codec.seq_len == 512);
   CHECK(ncm::presets::named("base").codec.seq_len == 1024);
   check_invalid([] { ncm::presets::named("chat"); }, "preset");
 
   CHECK(ncm::reply_room(32) == 8);
   CHECK(ncm::reply_room(128) == 32);
+  CHECK(ncm::reply_room(512) == 128);
   CHECK(ncm::reply_room(1024) == 256);
   CHECK(ncm::reply_room(8) == 2);
   check_invalid([] { ncm::reply_room(1); }, "seq_len");
@@ -304,6 +306,14 @@ void test_validate() {
   CHECK(tiny.model.d_model == 64 && tiny.model.num_layers == 2 && tiny.model.corruption == 0.1f);
   const ncm::Spec small = ncm::presets::small();
   CHECK(small.codec.seq_len == 128 && small.model.num_layers == 6 && small.codec.nested_dropout == 0.3f);
+  const ncm::Spec medium = ncm::presets::medium();
+  CHECK(medium.codec.seq_len == 512 && medium.codec.embed_dim == 512 && medium.codec.codebook_size == 2048);
+  CHECK(medium.codec.levels == std::vector<int>({8, 16, 32, 64, 128, 192, 256, 384, 512}));
+  CHECK(medium.codec.enc_layers == 3 && medium.codec.dec_layers == 2 && medium.codec.num_heads == 8);
+  CHECK(medium.codec.d_ff == 1024 && medium.codec.nested_dropout == 0.3f);
+  CHECK(medium.model.d_model == 512 && medium.model.num_layers == 8 && medium.model.num_heads == 8);
+  CHECK(medium.model.d_ff == 1024 && medium.model.dropout == 0.1f && medium.model.corruption == 0.1f);
+  CHECK(medium.model.rope_theta == 10000.f);
   const ncm::Spec base = ncm::presets::base();
   CHECK(base.codec.seq_len == 1024 && base.codec.embed_dim == 384 && base.model.d_model == 768);
   CHECK(base.model.num_layers == 12 && base.model.corruption == 0.05f && base.model.rope_theta == 100000.f);
