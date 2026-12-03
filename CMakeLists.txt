@@ -8,7 +8,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 # Sibling checkout of CUDA nnCUDA (../nnCUDA), OpenCL nnCL (../nnCL),
 # ROCm nnROCm (../nnROCm), Arc nnArc (../nnArc), or AGX nnAGX (../nnAGX).
-# ./build.sh cuda|opencl|amd|arc|agx sets this. The selected tree's own tests stay out of `all`.
+# ./build.sh cuda [arch]|opencl|amd|arc|agx sets this. The selected tree's own tests stay out of `all`.
 set(NN_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../nnCUDA" CACHE PATH "path to CUDA nnCUDA, OpenCL nnCL, ROCm nnROCm, Arc nnArc, or AGX nnAGX")
 if(NOT EXISTS "${NN_SOURCE}/CMakeLists.txt")
   message(FATAL_ERROR "NN_SOURCE has no CMakeLists.txt: ${NN_SOURCE}")

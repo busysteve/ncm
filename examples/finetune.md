@@ -8,8 +8,11 @@ Build from the repository root. Requirements are in the [README](../README.md).
 
 ```bash
 ./build.sh opencl
+# or: ./build.sh cuda 75
 cmake --build build -j --target finetune
 ```
+
+On CUDA the second argument is the GPU architecture. `75` is an RTX 2060. The default is `86`, or `CMAKE_CUDA_ARCHITECTURES` when that argument is omitted.
 
 ## Prepare the new JSON
 
@@ -32,7 +35,7 @@ The file has the same shape as a [`train_data`](train_data.md) file. Use text yo
 
 `--codec-steps` defaults to 0. The codec stays frozen and the generator keeps training on its codes. A positive `--codec-steps` updates the codec first. The generator steps after that learn the updated codes. `--steps 0` saves the generator as it was loaded, which is useful only when `--codec-steps` is positive and you accept that the generator still predicts the old codes.
 
-The default peak learning rate is `1e-4`. Warmup defaults to 0. The cosine floor is one tenth of `--lr`. With `--warmup 0` the first step is already on the cosine, and the last step of that stage is the floor.
+The default peak learning rate is `1e-4`. Warmup defaults to 0. The cosine floor is one tenth of `--lr`. With `--warmup 0` the first step is already on the cosine, and the last step of that stage is the floor. Each step line starts with the local time `YYYY-MM-DD hh:mm:ss.sss`.
 
 The reply is checked before training. The prompt has to fit in `seq_len` after `reply_room` bytes are left for the suffix. On a `tiny` checkpoint that budget is 24 bytes of prompt, so a harbor question fails with `seq_len` and nothing is written. Pass a short `--prompt`, or fine-tune a `small` or `base` checkpoint.
 

@@ -1,14 +1,16 @@
 # How to train on JSON
 
-`train_data` is the dialogue trainer in [`train_data.cpp`](train_data.cpp). It reads a JSON file, trains the codec, then trains the concept model, and writes `codec.bin` and `model.bin`. [`chat`](chat.md) loads that directory. It is a separate program from `ncm_tests`.
+`train_data` is the dialogue trainer in [`train_data.cpp`](train_data.cpp). It reads a JSON file, trains the codec, then trains the concept model, and writes `codec.bin` and `model.bin`. `--resume-codec` and `--resume-model` continue those files. [`chat`](chat.md) loads that directory. It is a separate program from `ncm_tests`.
 
 Build from the repository root. Requirements are in the [README](../README.md).
 
 ```bash
 ./build.sh opencl
-# or: ./build.sh cuda, ./build.sh amd, ./build.sh arc, ./build.sh agx
+# or: ./build.sh cuda 75, ./build.sh amd, ./build.sh arc, ./build.sh agx
 cmake --build build -j --target train_data
 ```
+
+On CUDA the second argument is the GPU architecture. `75` is an RTX 2060. The default is `86`, or `CMAKE_CUDA_ARCHITECTURES` when that argument is omitted.
 
 ## JSON
 
@@ -70,7 +72,7 @@ The keeper rings the bell at dawn.<|im_end|>
 
 `small` has a 128-byte window, which holds a short question and a short reply. `tiny` is 32 bytes. A full harbor question does not fit in `tiny`, so [`chat`](chat.md) on a tiny checkpoint needs a short line such as `Hi`. `base` is 1024 bytes. The host nearest-code search grows with the codebook, so `base` is the large preset.
 
-The run prints the turn count, the byte count, the preset, and `seq_len`, then a `codec` line and a `model` line. Steps use the same log as the library trainers. The last step writes both files, and `--ckpt-every` writes during the run. AdamW moments are not stored.
+The run prints the turn count, the byte count, the preset, and `seq_len`, then a `codec` line and a `model` line. A resumed file adds `codec resumed` or `model resumed` after `seq_len`. A size flag adds `spec layers=<n> d_model=<n> heads=<n> d_ff=<n>` after `seq_len`. `--codec-steps 0` prints `codec frozen`. `--steps 0` prints `model frozen`. Steps use the same log as the library trainers. Each of those lines starts with the local time `YYYY-MM-DD hh:mm:ss.sss`. The last step writes both files, and `--ckpt-every` writes during the run. AdamW moments are not stored.
 
 ```
 turns 2
@@ -78,14 +80,47 @@ bytes 175
 preset small
 seq_len 128
 codec
-step 10 loss ... recon ... lr ... grad_norm ...
+YYYY-MM-DD hh:mm:ss.sss step 10 loss ... recon ... lr ... grad_norm ...
 model
-step 10 loss ... lr ... grad_norm ...
+YYYY-MM-DD hh:mm:ss.sss step 10 loss ... lr ... grad_norm ...
 wrote chat-run/codec.bin
 wrote chat-run/model.bin
 ```
 
 Two exchanges and a few dozen steps prove the loop. They do not teach a reply. A usable transcript model needs many exchanges and a full run.
+
+## Resume
+
+`--resume-codec` loads `codec.bin` from `--out` and keeps training it. `--resume-model` loads `model.bin` from `--out` and keeps training it. Use either flag, or both. The checkpoint stores weights only, so resume builds a new AdamW and the warmup and cosine start at step 1. `--preset` and any size flags have to match the file. A different shape fails with `preset`.
+
+```bash
+./build/train_data --json examples/harbor.json --out chat-run \
+  --preset small --codec-steps 50 --steps 50
+
+./build/train_data --json examples/harbor.json --out chat-run \
+  --preset small --resume-codec --resume-model --codec-steps 50 --steps 50
+```
+
+`--codec-steps 0` keeps the loaded codec and prints `codec frozen`. `--resume-model` with `--codec-steps 0` loads `codec.bin` even without `--resume-codec`, so the frozen codec is the one the model was trained with. `--steps 0` keeps the loaded model and requires `--resume-model`.
+
+```bash
+./build/train_data --json examples/harbor.json --out chat-run \
+  --preset small --resume-model --codec-steps 0 --steps 50
+```
+
+A resumed model with a positive `--codec-steps` and no `--resume-codec` fails with `resume-codec`. Pass `--resume-codec` to keep training the codec, or `--codec-steps 0` to freeze it. `--resume-codec` alone, with `--steps` above 0, trains a new generator and replaces `model.bin`. `--resume-codec --codec-steps 0` keeps that codec and trains the new generator on it. Both counts at 0 fail with `steps`.
+
+## Generator shape
+
+`--preset` selects the codec and the starting generator. `--layers`, `--d-model`, `--heads`, and `--d-ff` replace those fields of the generator. An omitted flag keeps the preset value. `--d-model 128` on `tiny` leaves 4 heads and `d_ff` 128. The codec width, the codebook, the levels, and the window stay with the preset. Dropout, RoPE, and corruption stay with the preset.
+
+`d_model` has to be divisible by `--heads`, and the head width has to be even. A bad pair fails with `num_heads` before any training. Resume repeats the same `--preset` and the same size flags.
+
+```bash
+./build/train_data --json examples/harbor.json --out chat-run \
+  --preset tiny --layers 4 --d-model 128 --heads 4 --d-ff 256 \
+  --codec-steps 50 --steps 50
+```
 
 ## Flags
 
@@ -96,10 +131,16 @@ Two exchanges and a few dozen steps prove the loop. They do not teach a reply. A
 | `--json FILE` | | dialogue JSON |
 | `--chatml FILE` | | ChatML documents, instead of `--json` |
 | `--out DIR` | | directory for `codec.bin` and `model.bin` |
-| `--preset NAME` | `tiny` | `tiny`, `small`, or `base` |
+| `--preset NAME` | `tiny` | `tiny`, `small`, or `base`. A resumed file has to match it and the size flags |
+| `--layers N` | preset | generator layers, at least 1 |
+| `--d-model N` | preset | generator width |
+| `--heads N` | preset | generator heads |
+| `--d-ff N` | preset | generator feed-forward width |
+| `--resume-codec` | off | continue `codec.bin` already in `--out` |
+| `--resume-model` | off | continue `model.bin` already in `--out` |
 | `--batch N` | 4 | windows per step |
-| `--codec-steps N` | 200 | codec updates |
-| `--steps N` | 200 | generator updates |
+| `--codec-steps N` | 200 | codec updates. `0` keeps a resumed codec |
+| `--steps N` | 200 | generator updates. `0` keeps a resumed model |
 | `--accum N` | 1 | windows per update |
 | `--warmup N` | 0 | linear warmup steps, at most each stage length |
 | `--log-every N` | 10 | print every Nth step, `0` is silent |
@@ -108,9 +149,9 @@ Two exchanges and a few dozen steps prove the loop. They do not teach a reply. A
 | `--min-lr FLOAT` | one tenth of `--lr` | cosine floor |
 | `--wd FLOAT` | 0.1 | AdamW decay |
 | `--clip FLOAT` | 1 | gradient clip, `0` skips the clip |
-| `--seed N` | 1 | window order and initial weights |
+| `--seed N` | 1 | window order. A component that is not resumed uses it for its initial weights |
 
-AdamW uses beta1 `0.9`, beta2 `0.95`, and epsilon `1e-8`. The codec is set to `eval` before the generator trains. [`finetune`](finetune.md) continues the directory on more JSON.
+AdamW uses beta1 `0.9`, beta2 `0.95`, and epsilon `1e-8`. The codec is set to `eval` before the generator trains. Resume starts a new AdamW at step 1. [`finetune`](finetune.md) continues the directory into a different one.
 
 ## When it fails
 
@@ -121,9 +162,19 @@ Errors print `train_data: <reason>` on stderr and the process exits 1.
 | `json` | neither `--json` nor `--chatml` was passed, or `--json` is not a file or not dialogue JSON this program reads |
 | `chatml` | `--chatml` and `--json` are both set, the file is missing or empty, or it is not ChatML |
 | `out` | `--out` is missing or is a file |
-| `preset` | the name is not `tiny`, `small`, or `base` |
+| `preset` | the name is not `tiny`, `small`, or `base`, or a resumed checkpoint does not match `--preset` and the size flags |
+| `layers` | `--layers` is below 1 |
+| `d-model` | `--d-model` is below 1 |
+| `heads` | `--heads` is below 1 |
+| `d-ff` | `--d-ff` is below 1 |
+| `num_heads` | `d_model` is not divisible by the head count, or the head width is odd |
 | `text` | the file rendered no bytes |
-| `warmup` | warmup is longer than `--codec-steps` or `--steps` |
+| `warmup` | warmup is longer than a stage that runs |
+| `resume-codec` | `codec.bin` is missing, or the model is resumed while `--codec-steps` would train a new codec |
+| `resume-model` | `--resume-model` is set and `model.bin` is missing |
+| `codec-steps` | `--codec-steps` is 0 and no codec checkpoint is loaded |
+| `steps` | both counts are 0, or `--steps` is 0 and `--resume-model` is off |
+| `checkpoint` | a resumed file is not a codec or model checkpoint of this library |
 | a flag name | the flag is unknown, or its value is missing or out of range |
 
 Library details are in [USAGE.md](../USAGE.md).

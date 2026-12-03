@@ -1,7 +1,10 @@
 #include "ncm/train.hpp"
 
+#include <cstdarg>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <ctime>
 #include <limits>
 #include <stdexcept>
 
@@ -10,8 +13,24 @@ namespace {
 
 constexpr float kPi = 3.14159265358979323846f;
 
-void log_line(const char* fmt, int step, float loss, float lr, float grad_norm) {
-  std::printf(fmt, step, loss, lr, grad_norm);
+// Local time, then the training line. Format: YYYY-MM-DD hh:mm:ss.sss
+void log_line(const char* fmt, ...) {
+  const auto now = std::chrono::system_clock::now().time_since_epoch();
+  const auto millis = std::chrono::duration_cast<std::chrono::milliseconds>(now);
+  const std::time_t seconds = static_cast<std::time_t>(millis.count() / 1000);
+  int ms = static_cast<int>(millis.count() % 1000);
+  if (ms < 0) ms += 1000;
+  std::tm local{};
+  if (localtime_r(&seconds, &local) == nullptr) {
+    std::fprintf(stdout, "0000-00-00 00:00:00.000 ");
+  } else {
+    std::fprintf(stdout, "%04d-%02d-%02d %02d:%02d:%02d.%03d ", local.tm_year + 1900, local.tm_mon + 1, local.tm_mday,
+                 local.tm_hour, local.tm_min, local.tm_sec, ms);
+  }
+  va_list args;
+  va_start(args, fmt);
+  std::vfprintf(stdout, fmt, args);
+  va_end(args);
   std::fflush(stdout);
 }
 
@@ -84,8 +103,7 @@ int CodecTrainer::fit(std::mt19937& rng) {
     if (config_.abort_on_non_finite && !std::isfinite(grad_norm)) throw std::runtime_error("non-finite grad");
     opt_->step();
     if (config_.log_every > 0 && step % config_.log_every == 0) {
-      std::printf("step %d loss %.6f recon %.6f lr %.8g grad_norm %.6f\n", step, last_loss_, recon, lr, grad_norm);
-      std::fflush(stdout);
+      log_line("step %d loss %.6f recon %.6f lr %.8g grad_norm %.6f\n", step, last_loss_, recon, lr, grad_norm);
     }
     const bool periodic = config_.ckpt_every > 0 && step % config_.ckpt_every == 0;
     const bool stopped = config_.stop_flag != nullptr && *config_.stop_flag != 0;
@@ -93,8 +111,7 @@ int CodecTrainer::fit(std::mt19937& rng) {
       codec_->save(config_.checkpoint_path);
     }
     if (stopped) {
-      std::printf("stop step %d\n", step);
-      std::fflush(stdout);
+      log_line("stop step %d\n", step);
       return step;
     }
   }
@@ -136,8 +153,7 @@ int ConceptTrainer::fit(std::mt19937& rng) {
       model_->save(config_.checkpoint_path);
     }
     if (stopped) {
-      std::printf("stop step %d\n", step);
-      std::fflush(stdout);
+      log_line("stop step %d\n", step);
       return step;
     }
   }

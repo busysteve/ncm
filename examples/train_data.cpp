@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <optional>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -19,6 +20,12 @@ struct Options {
   std::filesystem::path chatml;
   std::filesystem::path out;
   std::string preset = "tiny";
+  std::optional<int> layers;
+  std::optional<int> d_model;
+  std::optional<int> heads;
+  std::optional<int> d_ff;
+  bool resume_codec = false;
+  bool resume_model = false;
   int batch = 4;
   int codec_steps = 200;
   int steps = 200;
@@ -34,6 +41,38 @@ struct Options {
   uint32_t seed = 1;
 };
 
+// A frozen codec still has to be the checkpoint the model was trained with.
+bool codec_from_checkpoint(const Options& opt) {
+  return opt.resume_codec || (opt.resume_model && opt.codec_steps == 0);
+}
+
+bool same_codec(const ncm::CodecConfig& a, const ncm::CodecConfig& b) {
+  return a.vocab_size == b.vocab_size && a.seq_len == b.seq_len && a.embed_dim == b.embed_dim &&
+         a.codebook_size == b.codebook_size && a.levels == b.levels && a.enc_layers == b.enc_layers &&
+         a.dec_layers == b.dec_layers && a.num_heads == b.num_heads && a.d_ff == b.d_ff && a.dropout == b.dropout &&
+         a.commitment_cost == b.commitment_cost && a.nested_dropout == b.nested_dropout && a.rope == b.rope &&
+         a.rope_theta == b.rope_theta && a.rms_eps == b.rms_eps;
+}
+
+bool size_set(const Options& opt) {
+  return opt.layers.has_value() || opt.d_model.has_value() || opt.heads.has_value() || opt.d_ff.has_value();
+}
+
+void apply_model_size(ncm::Spec& spec, const Options& opt) {
+  if (opt.layers) spec.model.num_layers = *opt.layers;
+  if (opt.d_model) spec.model.d_model = *opt.d_model;
+  if (opt.heads) spec.model.num_heads = *opt.heads;
+  if (opt.d_ff) spec.model.d_ff = *opt.d_ff;
+  ncm::validate(spec.model);
+}
+
+bool same_model(const ncm::ModelConfig& a, const ncm::ModelConfig& b) {
+  return a.codebook_size == b.codebook_size && a.seq_len == b.seq_len && a.embed_dim == b.embed_dim &&
+         a.levels == b.levels && a.d_model == b.d_model && a.num_layers == b.num_layers && a.num_heads == b.num_heads &&
+         a.d_ff == b.d_ff && a.dropout == b.dropout && a.rope_theta == b.rope_theta && a.rms_eps == b.rms_eps &&
+         a.corruption == b.corruption && a.alpha == b.alpha;
+}
+
 void usage() {
   std::fputs(
       "usage: train_data (--json FILE | --chatml FILE) --out DIR [options]\n"
@@ -41,9 +80,15 @@ void usage() {
       "  --chatml FILE       ChatML documents. A blank line separates them.\n"
       "  --out DIR           directory for codec.bin and model.bin\n"
       "  --preset NAME       tiny, small, or base (default tiny)\n"
+      "  --layers N          generator layers (default: the preset)\n"
+      "  --d-model N         generator width (default: the preset)\n"
+      "  --heads N           generator heads (default: the preset)\n"
+      "  --d-ff N            generator feed-forward width (default: the preset)\n"
+      "  --resume-codec      continue codec.bin already in --out\n"
+      "  --resume-model      continue model.bin already in --out\n"
       "  --batch N           windows per step (default 4)\n"
-      "  --codec-steps N     codec updates (default 200)\n"
-      "  --steps N           generator updates (default 200)\n"
+      "  --codec-steps N     codec updates (default 200, 0 keeps a resumed codec)\n"
+      "  --steps N           generator updates (default 200, 0 keeps a resumed model)\n"
       "  --accum N           windows per update (default 1)\n"
       "  --warmup N          linear warmup steps (default 0)\n"
       "  --log-every N       print every Nth step (default 10)\n"
@@ -52,7 +97,7 @@ void usage() {
       "  --min-lr FLOAT      cosine floor (default one tenth of --lr)\n"
       "  --wd FLOAT          AdamW decay (default 0.1)\n"
       "  --clip FLOAT        gradient clip, 0 skips it (default 1)\n"
-      "  --seed N            window order (default 1)\n",
+      "  --seed N            window order and new weights (default 1)\n",
       stdout);
 }
 
@@ -71,12 +116,24 @@ Options parse(int argc, char** argv) {
       opt.out = ncm_example::need(argc, argv, i, "out");
     } else if (arg == "--preset") {
       opt.preset = ncm_example::need(argc, argv, i, "preset");
+    } else if (arg == "--layers") {
+      opt.layers = ncm_example::parse_int(ncm_example::need(argc, argv, i, "layers"), "layers", 1);
+    } else if (arg == "--d-model") {
+      opt.d_model = ncm_example::parse_int(ncm_example::need(argc, argv, i, "d-model"), "d-model", 1);
+    } else if (arg == "--heads") {
+      opt.heads = ncm_example::parse_int(ncm_example::need(argc, argv, i, "heads"), "heads", 1);
+    } else if (arg == "--d-ff") {
+      opt.d_ff = ncm_example::parse_int(ncm_example::need(argc, argv, i, "d-ff"), "d-ff", 1);
+    } else if (arg == "--resume-codec") {
+      opt.resume_codec = true;
+    } else if (arg == "--resume-model") {
+      opt.resume_model = true;
     } else if (arg == "--batch") {
       opt.batch = ncm_example::parse_int(ncm_example::need(argc, argv, i, "batch"), "batch", 1);
     } else if (arg == "--codec-steps") {
-      opt.codec_steps = ncm_example::parse_int(ncm_example::need(argc, argv, i, "codec_steps"), "codec_steps", 1);
+      opt.codec_steps = ncm_example::parse_int(ncm_example::need(argc, argv, i, "codec_steps"), "codec_steps", 0);
     } else if (arg == "--steps") {
-      opt.steps = ncm_example::parse_int(ncm_example::need(argc, argv, i, "steps"), "steps", 1);
+      opt.steps = ncm_example::parse_int(ncm_example::need(argc, argv, i, "steps"), "steps", 0);
     } else if (arg == "--accum") {
       opt.accum = ncm_example::parse_int(ncm_example::need(argc, argv, i, "accum"), "grad_accum_steps", 1);
     } else if (arg == "--warmup") {
@@ -104,7 +161,13 @@ Options parse(int argc, char** argv) {
   if (opt.json.empty() && opt.chatml.empty()) throw std::invalid_argument("json");
   if (opt.out.empty()) throw std::invalid_argument("out");
   if (!opt.min_lr_set) opt.min_lr = opt.lr / 10.f;
-  if (opt.warmup > opt.codec_steps || opt.warmup > opt.steps) throw std::invalid_argument("warmup");
+  // A new codec would not match a model loaded from the last checkpoint.
+  if (opt.resume_model && !opt.resume_codec && opt.codec_steps > 0) throw std::invalid_argument("resume-codec");
+  if (opt.codec_steps < 1 && opt.steps < 1) throw std::invalid_argument("steps");
+  if (opt.codec_steps < 1 && !codec_from_checkpoint(opt)) throw std::invalid_argument("codec-steps");
+  if (opt.steps < 1 && !opt.resume_model) throw std::invalid_argument("steps");
+  if (opt.codec_steps > 0 && opt.warmup > opt.codec_steps) throw std::invalid_argument("warmup");
+  if (opt.steps > 0 && opt.warmup > opt.steps) throw std::invalid_argument("warmup");
   return opt;
 }
 
@@ -116,6 +179,11 @@ int main(int argc, char** argv) {
     if (std::filesystem::exists(opt.out) && !std::filesystem::is_directory(opt.out)) {
       throw std::invalid_argument("out");
     }
+    const std::filesystem::path codec_file = opt.out / "codec.bin";
+    const std::filesystem::path model_file = opt.out / "model.bin";
+    const bool load_codec = codec_from_checkpoint(opt);
+    if (load_codec && !std::filesystem::is_regular_file(codec_file)) throw std::invalid_argument("resume-codec");
+    if (opt.resume_model && !std::filesystem::is_regular_file(model_file)) throw std::invalid_argument("resume-model");
     std::string text;
     std::size_t turns = 0;
     if (!opt.chatml.empty()) {
@@ -129,19 +197,40 @@ int main(int argc, char** argv) {
       text = ncm::dialogue_text(dialogue);
       turns = dialogue.turns.size();
     }
-    const ncm::Spec spec = ncm::presets::named(opt.preset);
+    ncm::Spec spec = ncm::presets::named(opt.preset);
+    apply_model_size(spec, opt);
     std::filesystem::create_directories(opt.out);
+
+    nn::Context ctx;
+    std::optional<ncm::Codec> codec;
+    if (load_codec) {
+      codec.emplace(ncm::Codec::load(ctx, codec_file));
+      if (!same_codec(codec->config(), spec.codec)) throw std::invalid_argument("preset");
+    } else {
+      codec.emplace(ctx, spec.codec, opt.seed);
+    }
+    std::optional<ncm::ConceptModel> model;
+    if (opt.resume_model) {
+      model.emplace(ncm::ConceptModel::load(ctx, model_file));
+      if (!same_model(model->config(), spec.model)) throw std::invalid_argument("preset");
+    } else {
+      model.emplace(ctx, spec.model, opt.seed);
+    }
+    ncm::Corpus corpus(text);
 
     std::printf("turns %zu\n", turns);
     std::printf("bytes %zu\n", text.size());
     std::printf("preset %s\n", opt.preset.c_str());
-    std::printf("seq_len %d\n", spec.codec.seq_len);
+    std::printf("seq_len %d\n", codec->config().seq_len);
+    if (size_set(opt)) {
+      std::printf("spec layers=%d d_model=%d heads=%d d_ff=%d\n", spec.model.num_layers, spec.model.d_model,
+                  spec.model.num_heads, spec.model.d_ff);
+    }
+    if (load_codec) std::printf("codec resumed\n");
+    if (opt.resume_model) std::printf("model resumed\n");
+    if (opt.codec_steps < 1) std::printf("codec frozen\n");
+    if (opt.steps < 1) std::printf("model frozen\n");
     std::fflush(stdout);
-
-    nn::Context ctx;
-    ncm::Codec codec(ctx, spec.codec, opt.seed);
-    ncm::ConceptModel model(ctx, spec.model, opt.seed);
-    ncm::Corpus corpus(text);
     std::mt19937 rng(opt.seed);
 
     ncm_example::FitRequest fit;
@@ -156,15 +245,15 @@ int main(int argc, char** argv) {
     fit.log_every = opt.log_every;
     fit.ckpt_every = opt.ckpt_every;
     fit.grad_clip_norm = opt.clip;
-    fit.codec_path = opt.out / "codec.bin";
-    fit.model_path = opt.out / "model.bin";
-    ncm::validate(ncm_example::make_config(fit, fit.codec_steps, fit.codec_path));
-    ncm::validate(ncm_example::make_config(fit, fit.model_steps, fit.model_path));
+    fit.codec_path = codec_file;
+    fit.model_path = model_file;
+    if (fit.codec_steps > 0) ncm::validate(ncm_example::make_config(fit, fit.codec_steps, fit.codec_path));
+    if (fit.model_steps > 0) ncm::validate(ncm_example::make_config(fit, fit.model_steps, fit.model_path));
 
-    ncm_example::fit_codec(ctx, codec, corpus, fit, rng);
-    ncm_example::fit_model(ctx, model, codec, corpus, fit, rng);
-    codec.save(fit.codec_path);
-    model.save(fit.model_path);
+    ncm_example::fit_codec(ctx, *codec, corpus, fit, rng);
+    ncm_example::fit_model(ctx, *model, *codec, corpus, fit, rng);
+    codec->save(fit.codec_path);
+    model->save(fit.model_path);
     std::printf("wrote %s\n", fit.codec_path.string().c_str());
     std::printf("wrote %s\n", fit.model_path.string().c_str());
     std::fflush(stdout);

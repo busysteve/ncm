@@ -5,14 +5,14 @@
 Build from the repository root. Requirements are in the [README](../README.md).
 
 ```bash
-CMAKE_CUDA_ARCHITECTURES=75 ./build.sh cuda
+./build.sh cuda 75
 # or: ./build.sh opencl, ./build.sh amd, ./build.sh arc, ./build.sh agx
 ./build/train_tiny
 ```
 
 `./build.sh` already runs this program. Run it from the repository root so `ncm-tiny/` is created there. That directory is listed in `.gitignore`.
 
-For the CUDA backend, `CMAKE_CUDA_ARCHITECTURES` defaults to `86`. Set it to the GPU you have before `./build.sh cuda`. For ROCm, `CMAKE_HIP_ARCHITECTURES` defaults to `gfx1152`. Set it before `./build.sh amd`. For Arc, `./build.sh arc` uses `icpx` and JIT SPIR-V. There is no architecture flag. For Apple AGX, `./build.sh agx` uses Metal and exits on a non-Apple host.
+For the CUDA backend, the architecture defaults to `86`. Pass the GPU you have as the second argument, as in `./build.sh cuda 75`. `CMAKE_CUDA_ARCHITECTURES` is used when that argument is omitted. For ROCm, `CMAKE_HIP_ARCHITECTURES` defaults to `gfx1152`. Set it before `./build.sh amd`. For Arc, `./build.sh arc` uses `icpx` and JIT SPIR-V. There is no architecture flag. For Apple AGX, `./build.sh agx` uses Metal and exits on a non-Apple host.
 
 ## What it trains on
 

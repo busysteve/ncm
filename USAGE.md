@@ -100,19 +100,19 @@ int last = trainer.fit(rng);
 
 `learning_rate_at` is the schedule `fit` uses. `step` is 1-based. Warmup is linear, and the value at `warmup_steps` is exactly `learning_rate`. After that the cosine falls to `min_lr`, and the value at `max_steps` is exactly `min_lr`. `min_lr == learning_rate` holds the rate constant.
 
-`fit` calls `zero_grad` once, then runs `grad_accum_steps` windows with scale `1 / grad_accum_steps`, clips, and calls `opt.step`. `grad_clip_norm` 0 skips the clip. With `abort_on_non_finite` still set, that path measures the norm against the float maximum and throws `non-finite grad` when the norm is not finite. A non-finite loss throws `non-finite loss`. `CodecTrainer` logs
+`fit` calls `zero_grad` once, then runs `grad_accum_steps` windows with scale `1 / grad_accum_steps`, clips, and calls `opt.step`. `grad_clip_norm` 0 skips the clip. With `abort_on_non_finite` still set, that path measures the norm against the float maximum and throws `non-finite grad` when the norm is not finite. A non-finite loss throws `non-finite loss`. Every line `fit` prints starts with the local time `YYYY-MM-DD hh:mm:ss.sss` and one space. `CodecTrainer` logs
 
 ```
-step %d loss %.6f recon %.6f lr %.8g grad_norm %.6f
+YYYY-MM-DD hh:mm:ss.sss step %d loss %.6f recon %.6f lr %.8g grad_norm %.6f
 ```
 
 `loss` is the mean of the unscaled codec losses. `recon` is the mean of the reconstruction terms. `ConceptTrainer` logs
 
 ```
-step %d loss %.6f lr %.8g grad_norm %.6f
+YYYY-MM-DD hh:mm:ss.sss step %d loss %.6f lr %.8g grad_norm %.6f
 ```
 
-and calls `codec.eval()` once. It does not step the codec. A periodic checkpoint, a stop, or the last step writes `checkpoint_path` when that path is set. `ckpt_every` 0 writes only at the end and on stop. A set `stop_flag` returns the step it observed after saving. The log line is `stop step %d`.
+and calls `codec.eval()` once. It does not step the codec. A periodic checkpoint, a stop, or the last step writes `checkpoint_path` when that path is set. `ckpt_every` 0 writes only at the end and on stop. A set `stop_flag` returns the step it observed after saving. The log line is `YYYY-MM-DD hh:mm:ss.sss stop step %d`.
 
 `adamw_groups` builds contiguous decay groups in `parameters()` order. A rank-2 tensor decays unless its name contains `norm` or `ln`, or ends in `.bias`. A negative or non-finite weight decay throws `weight_decay`.
 
@@ -156,13 +156,20 @@ cmake --build build -j --target train_data
   --preset small --codec-steps 50 --steps 50
 ```
 
-`--out` is required, and so is one of `--json` or `--chatml`. The JSON file is the JSON described above. `--chatml FILE` reads ChatML documents separated by a blank line. A document is `<|im_start|>`, a role, a newline, the text, and `<|im_end|>`. The roles are `user`, `assistant`, and `system`. Those documents, joined by a blank line, are the `Corpus`. `turns` counts assistant roles. Passing both files fails with `chatml`. The rendered bytes are one `Corpus`, so a window may start in the middle of a line and a short file wraps. `--preset` is `tiny`, `small`, or `base`. The default is `tiny`. `--codec-steps` and `--steps` each have to be at least 1. The codec runs first. The generator then runs with the codec in `eval`. Each stage uses the `TrainConfig` schedule. The peak rate is `--lr` (default `3e-4`). The cosine floor is one tenth of that rate unless `--min-lr` is set. Warmup defaults to 0, and `--warmup` has to be at most both step counts. AdamW uses betas `0.9` and `0.95` and epsilon `1e-8`. The run creates `--out` when that directory is missing. A path that already exists has to be a directory.
+`--out` is required, and so is one of `--json` or `--chatml`. The JSON file is the JSON described above. `--chatml FILE` reads ChatML documents separated by a blank line. A document is `<|im_start|>`, a role, a newline, the text, and `<|im_end|>`. The roles are `user`, `assistant`, and `system`. Those documents, joined by a blank line, are the `Corpus`. `turns` counts assistant roles. Passing both files fails with `chatml`. The rendered bytes are one `Corpus`, so a window may start in the middle of a line and a short file wraps. `--preset` is `tiny`, `small`, or `base`. The default is `tiny`. `--layers`, `--d-model`, `--heads`, and `--d-ff` replace those fields of the generator. An omitted flag keeps the preset value. The codec shape stays with the preset. Dropout, RoPE, and corruption stay with the preset. `d_model` has to be divisible by the head count, and the head width has to be even, or the run fails with `num_heads`. When a size flag is set, the log prints `spec layers=<n> d_model=<n> heads=<n> d_ff=<n>` after `seq_len`. Resume repeats the same `--preset` and the same size flags. The codec runs first. The generator then runs with the codec in `eval`. Each stage uses the `TrainConfig` schedule. The peak rate is `--lr` (default `3e-4`). The cosine floor is one tenth of that rate unless `--min-lr` is set. Warmup defaults to 0, and `--warmup` has to be at most each stage that runs. AdamW uses betas `0.9` and `0.95` and epsilon `1e-8`. The run creates `--out` when that directory is missing. A path that already exists has to be a directory.
 
-The log prints `turns`, `bytes`, `preset`, and `seq_len`, then a `codec` line, the codec steps, a `model` line, and the generator steps. The last step writes both files. `--ckpt-every` also writes during the run. The checkpoint stores weights only.
+`--resume-codec` loads `codec.bin` from `--out` and keeps training it. `--resume-model` loads `model.bin`. Either flag, or both, continues that file. A component whose flag is off and whose step count is positive is created from `--preset`. `--preset` has to match a loaded checkpoint. The files store weights only, so resume builds a new AdamW and the schedule starts at step 1. `--codec-steps 0` keeps the loaded codec and prints `codec frozen`. `--resume-model` with `--codec-steps 0` loads `codec.bin` even without `--resume-codec`. `--steps 0` keeps the loaded model, prints `model frozen`, and requires `--resume-model`. A resumed model with a positive `--codec-steps` and no `--resume-codec` fails with `resume-codec`. `--resume-codec` with `--steps` above 0 and no `--resume-model` trains a new generator and replaces `model.bin`. `--resume-codec --codec-steps 0` keeps that codec and trains the new generator on it. Both counts at 0 fail with `steps`. `--codec-steps 0` without a codec file fails with `codec-steps`.
+
+```bash
+./build/train_data --json examples/harbor.json --out chat-run \
+  --preset small --resume-codec --resume-model --codec-steps 50 --steps 50
+```
+
+The log prints `turns`, `bytes`, `preset`, and `seq_len`, then `codec resumed` or `model resumed` when that file was loaded, then a `codec` line, the codec steps, a `model` line, and the generator steps. Each step line starts with the local time `YYYY-MM-DD hh:mm:ss.sss`. The last step writes both files. `--ckpt-every` also writes during the run. The checkpoint stores weights only.
 
 `examples/harbor.json` is two exchanges and renders as 175 bytes. The harbor question is longer than the `tiny` prompt budget, so that chat line needs `small` or `base`. A short run writes a checkpoint `chat` can load. A usable transcript model needs many exchanges and a full run. `--help` prints the flags and exits 0.
 
-Errors print `train_data: <reason>` and the process exits 1. The reason is `json`, `chatml`, `out`, `preset`, `text`, `warmup`, or a flag name.
+Errors print `train_data: <reason>` and the process exits 1. The reason is `json`, `chatml`, `out`, `preset`, `layers`, `d-model`, `heads`, `d-ff`, `num_heads`, `text`, `warmup`, `resume-codec`, `resume-model`, `codec-steps`, `steps`, `checkpoint`, or a flag name. `preset` is also a loaded checkpoint whose shape is not `--preset` plus the size flags. `layers`, `d-model`, `heads`, and `d-ff` are values below 1. `num_heads` is a width that does not divide into the head count, or an odd head width. `resume-codec` is a missing `codec.bin`, or a resumed model whose `--codec-steps` would train a new codec. `resume-model` is a missing `model.bin`. `codec-steps` is `--codec-steps 0` without a codec checkpoint. `steps` is both counts at 0, or `--steps 0` without `--resume-model`. `checkpoint` is a resumed file this library cannot load.
 
 ## Talk to a trained model
 

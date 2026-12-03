@@ -10,13 +10,13 @@ Public headers live under `include/ncm/` and do not include CUDA, HIP, OpenCL, M
 
 - C++17 and CMake 3.24 or newer
 - One backend checkout next to this tree:
-  - CUDA: `../nnCUDA`, plus the CUDA Toolkit and cuDNN that `nn` needs. `CMAKE_CUDA_ARCHITECTURES` defaults to `86`. If the default GCC is newer than 15, `./build.sh` uses `g++-15` when that compiler is installed.
+  - CUDA: `../nnCUDA`, plus the CUDA Toolkit and cuDNN that `nn` needs. The architecture defaults to `86`. Pass it as `./build.sh cuda 75`. `CMAKE_CUDA_ARCHITECTURES` is used when that argument is omitted. If the default GCC is newer than 15, `./build.sh` uses `g++-15` when that compiler is installed.
   - OpenCL: `../nnCL`, plus an OpenCL ICD and a GPU. Do not set `RUSTICL_ENABLE`.
   - ROCm: `../nnROCm`, plus hipBLAS and rocBLAS. `CMAKE_HIP_ARCHITECTURES` defaults to `gfx1152`. The HIP compiler is `amdclang++`, not `hipcc`.
   - Arc: `../nnArc`, plus Intel oneAPI DPC++ (`icpx`) and oneMKL SYCL BLAS. Kernels are JIT SPIR-V. There is no architecture flag. `./build.sh arc` exits if `icpx` is missing.
   - AGX: `../nnAGX`, plus Apple Metal. `./build.sh agx` exits on a non-Apple host. The Mac needs Xcode or the Metal command-line tools.
 
-`./build.sh cuda` configures against `../nnCUDA`. `./build.sh opencl` configures against `../nnCL`. `./build.sh amd` configures against `../nnROCm`. `./build.sh arc` configures against `../nnArc`. `./build.sh agx` configures against `../nnAGX`. With no argument, `NN_SOURCE` is used when it is set; otherwise OpenCL is chosen when `../nnCL` is present and `nvcc` is not. A build directory configured for a different sibling is cleared first. `add_subdirectory(... EXCLUDE_FROM_ALL)` builds `nn` only as a dependency of `ncm`, so that project's tests are not part of `all`.
+`./build.sh cuda` configures against `../nnCUDA`. The optional second argument is the CUDA architecture, as in `./build.sh cuda 75`, and the default is `86`. `./build.sh opencl` configures against `../nnCL`. `./build.sh amd` configures against `../nnROCm`. `./build.sh arc` configures against `../nnArc`. `./build.sh agx` configures against `../nnAGX`. With no argument, `NN_SOURCE` is used when it is set; otherwise OpenCL is chosen when `../nnCL` is present and `nvcc` is not. A build directory configured for a different sibling is cleared first. `add_subdirectory(... EXCLUDE_FROM_ALL)` builds `nn` only as a dependency of `ncm`, so that project's tests are not part of `all`.
 
 ```bash
 ./build.sh cuda
@@ -29,7 +29,7 @@ Public headers live under `include/ncm/` and do not include CUDA, HIP, OpenCL, M
 Pass the GPU architecture when the default cubin would not run. An RTX 2060 is `75`:
 
 ```bash
-CMAKE_CUDA_ARCHITECTURES=75 ./build.sh cuda
+./build.sh cuda 75
 ```
 
 The script configures `build/`, builds `ncm_tests`, `train_tiny`, `generate`, `train_data`, `chat`, and `finetune`, then runs `ncm_tests` and `train_tiny`. To build one target after configuring:
@@ -48,7 +48,7 @@ cmake --build build -j --target finetune
 
 `train_tiny` is the acceptance example. It trains `presets::tiny` for eight codec steps and eight generator steps, checks that both losses are finite, writes `ncm-tiny/codec.bin` and `ncm-tiny/model.bin`, and generates one sequence. It does not require the loss to fall. Run it from the repository root. `generate` loads that directory. Walkthroughs: [train_tiny](examples/train_tiny.md), [generate](examples/generate.md).
 
-`train_data` trains both stages from a JSON dialogue file or a ChatML file and writes `codec.bin` and `model.bin`. `chat` continues a `User:` / `Assistant:` transcript from that directory, or a ChatML transcript with `--chatml`. `finetune` keeps training it on more JSON or ChatML. Walkthroughs: [train_data](examples/train_data.md), [chat](examples/chat.md), [finetune](examples/finetune.md). Program and library details are in [USAGE.md](USAGE.md). Terms are in [docs/glossary.md](docs/glossary.md). The source layout is in [docs/code-structure.md](docs/code-structure.md). The codec step and one generator level are in [docs/architecture.md](docs/architecture.md).
+`train_data` trains both stages from a JSON dialogue file or a ChatML file and writes `codec.bin` and `model.bin`. `--layers`, `--d-model`, `--heads`, and `--d-ff` replace those fields of the generator. `--resume-codec` and `--resume-model` continue those checkpoints in `--out`. `chat` continues a `User:` / `Assistant:` transcript from that directory, or a ChatML transcript with `--chatml`. `finetune` keeps training it on more JSON or ChatML and writes a new directory. Walkthroughs: [train_data](examples/train_data.md), [chat](examples/chat.md), [finetune](examples/finetune.md). Program and library details are in [USAGE.md](USAGE.md). Terms are in [docs/glossary.md](docs/glossary.md). The source layout is in [docs/code-structure.md](docs/code-structure.md). The codec step and one generator level are in [docs/architecture.md](docs/architecture.md).
 
 ## Layout
 
@@ -72,7 +72,7 @@ src/checkpoint.cpp          little-endian NCM1 file
 src/generate.cpp            bytes_from_ids, continuation, ChatML reply cut, reply room
 examples/train_tiny.cpp     acceptance train and generate
 examples/generate.cpp       load ncm-tiny and sample
-examples/train_data.cpp     train both stages from JSON
+examples/train_data.cpp     train both stages from JSON, or resume either checkpoint
 examples/chat.cpp           talk to a checkpoint
 examples/finetune.cpp       continue a checkpoint on more JSON
 examples/harbor.json        two short exchanges
