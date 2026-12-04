@@ -33,6 +33,7 @@ inline float parse_float(const char* text, const char* name) {
 
 inline uint32_t parse_seed(const char* text) {
   if (text == nullptr || *text == '\0') throw std::invalid_argument("seed");
+  if (text[0] < '0' || text[0] > '9') throw std::invalid_argument("seed");
   char* end = nullptr;
   errno = 0;
   const unsigned long value = std::strtoul(text, &end, 10);

@@ -66,6 +66,12 @@ class Codec {
   // One vector per level, row-major (batch, ell_k). Uses every level.
   std::vector<std::vector<int64_t>> encode(const nn::IndexTensor& tokens);
 
+  // Host encoder latent z, row-major (batch, seq_len, embed_dim).
+  std::vector<float> encode_latent(const nn::IndexTensor& tokens);
+
+  // Nearest code index in `level`'s codebook for one vector of length embed_dim.
+  int nearest_level_code(int level, const float* vec) const;
+
   // Argmax tokens, row-major (batch, seq_len), from a cumulative reconstruction.
   std::vector<int64_t> decode(const std::vector<float>& z_hat, int batch);
 

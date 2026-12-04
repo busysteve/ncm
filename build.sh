@@ -48,6 +48,8 @@ case "$backend" in
       else
         nn_source="$(CDPATH= cd ../nnCUDA && pwd)"
       fi
+    else
+      nn_source="$(CDPATH= cd "$nn_source" && pwd)"
     fi
     ;;
   *)
@@ -134,8 +136,16 @@ else
   if [ -z "$host_cxx" ]; then
     host_cxx="$(command -v c++ || command -v g++ || true)"
   fi
+  if [ -z "$host_cxx" ]; then
+    echo "ncm: no C++ host compiler found" >&2
+    exit 1
+  fi
+  is_gcc=""
+  if "$host_cxx" --version 2>/dev/null | grep -qiE 'gcc|g\+\+|free software foundation'; then
+    is_gcc=1
+  fi
   major=""
-  if [ -n "$host_cxx" ]; then
+  if [ -n "$is_gcc" ]; then
     major="$("$host_cxx" -dumpversion 2>/dev/null | cut -d. -f1)"
   fi
   if [ -n "$major" ] && [ "$major" -gt 15 ] && command -v g++-15 >/dev/null 2>&1; then

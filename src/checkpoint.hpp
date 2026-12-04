@@ -17,6 +17,9 @@ constexpr uint32_t kKindModel = 2;
 class CheckpointWriter {
  public:
   CheckpointWriter(const std::filesystem::path& path, uint32_t kind);
+  ~CheckpointWriter();
+  CheckpointWriter(const CheckpointWriter&) = delete;
+  CheckpointWriter& operator=(const CheckpointWriter&) = delete;
   void i32(int value);
   void f32(float value);
   void levels(const std::vector<int>& values);
@@ -24,7 +27,11 @@ class CheckpointWriter {
 
  private:
   void bytes(const void* data, size_t n);
+  void commit();
+  std::filesystem::path final_path_;
+  std::filesystem::path temp_path_;
   std::ofstream out_;
+  bool committed_ = false;
 };
 
 class CheckpointReader {

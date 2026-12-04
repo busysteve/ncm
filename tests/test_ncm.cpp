@@ -19,6 +19,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -240,6 +241,19 @@ void test_hierarchy() {
     CHECK(std::memcmp(gathered.data() + static_cast<int64_t>(i) * kDim, src, sizeof(float) * static_cast<size_t>(kDim)) ==
           0);
   }
+
+  // Concurrent callers entering parallel_for simultaneously must not race or deadlock.
+  std::vector<std::thread> callers;
+  std::vector<std::vector<int64_t>> thread_ids(4, std::vector<int64_t>(static_cast<size_t>(kRows)));
+  for (size_t t = 0; t < thread_ids.size(); ++t) {
+    callers.emplace_back([&, t] {
+      ncm::nearest_codes(queries.data(), table.data(), norm2.data(), kRows, kVocab, kDim, thread_ids[t].data());
+    });
+  }
+  for (std::thread& th : callers) th.join();
+  for (size_t t = 0; t < thread_ids.size(); ++t) {
+    CHECK(thread_ids[t] == ids);
+  }
 }
 
 void test_dialogue() {
@@ -335,6 +349,15 @@ void test_dialogue() {
   CHECK(ncm::chatml_continuation(with_chatml_nul, 1) == "b");
   check_invalid([] { ncm::parse_chatml("hello"); }, "chatml");
   check_invalid([] { ncm::parse_chatml("<|im_start|>assistant\nHi.<|im_end|>\n"); }, "chatml");
+  check_invalid([] { ncm::parse_chatml("<|im_start|>user\nHi\n<|im_start|>assistant\nBye<|im_end|>\n"); }, "chatml");
+  const std::string multi_para =
+      "\xEF\xBB\xBF<|im_start|>user\nQuestion?<|im_end|>\n"
+      "<|im_start|>assistant\nFirst paragraph.\n\nSecond paragraph.<|im_end|>\n\n"
+      "<|im_start|>user\nNext?<|im_end|>\n"
+      "<|im_start|>assistant\nAnswer.<|im_end|>\n";
+  const ncm::ChatMLCorpus mp = ncm::parse_chatml(multi_para);
+  CHECK(mp.documents.size() == 2 && mp.turns == 2);
+  CHECK(mp.documents[0].turns[1].content == "First paragraph.\n\nSecond paragraph.");
   check_invalid([] { ncm::chatml_prompt(""); }, "chatml");
   check_invalid([] { ncm::chatml_continuation("ab", 3); }, "seq_len");
   const std::filesystem::path chatml_path = std::filesystem::temp_directory_path() / "ncm-chatml.txt";
@@ -354,7 +377,7 @@ void test_mbr() {
   CHECK(ncm::chrf("", "a") == 0.f);
   CHECK(ncm::chrf("a", "") == 0.f);
   CHECK(std::fabs(ncm::chrf("abcdef", "abcdef") - 1.f) < 1e-6f);
-  CHECK(std::fabs(ncm::chrf("aa", "aa") - (1.f / 3.f)) < 1e-5f);
+  CHECK(std::fabs(ncm::chrf("aa", "aa") - 1.f) < 1e-6f);
   CHECK(ncm::chrf("abcdef", "uvwxyz") == 0.f);
   CHECK(std::fabs(ncm::chrf("abcdef", "abc") - (115.f / 304.f)) < 1e-5f);
   CHECK(std::fabs(ncm::chrf("abc", "abcdef") - (115.f / 526.f)) < 1e-5f);
@@ -364,6 +387,7 @@ void test_mbr() {
   CHECK(ncm::mbr_select({"zzzzzz", "abcdef", "abcdef"}) == 1);
   CHECK(ncm::mbr_select({"abcdef", "zzzzzz", "abcdef"}) == 0);
   CHECK(ncm::mbr_select({"abc", "abcdef", "abcdef"}) == 1);
+  CHECK(ncm::mbr_select({"", "", "yes", "yes", "yes"}) == 2);
   check_invalid([] { ncm::mbr_select({}); }, "candidates");
 }
 
@@ -458,6 +482,12 @@ void test_validate() {
   train.warmup_steps = 10;
   CHECK(ncm::learning_rate_at(train, 10) == train.learning_rate);
   CHECK(ncm::learning_rate_at(train, 100) == train.min_lr);
+  CHECK(ncm::learning_rate_at(train, 0) == 0.f);
+  CHECK(ncm::learning_rate_at(train, 200) == train.min_lr);
+  ncm::TrainConfig one_step = train;
+  one_step.warmup_steps = 0;
+  one_step.max_steps = 1;
+  CHECK(ncm::learning_rate_at(one_step, 1) == one_step.learning_rate);
 
   CHECK(ncm::bytes_from_ids({65, 66}) == "AB");
   check_invalid([] { ncm::bytes_from_ids({256}); }, "byte");
@@ -526,6 +556,24 @@ void test_modules(nn::Context& ctx) {
   model_opt.step();
   CHECK(params_changed(model_params, model_a.parameters()));
 
+  const std::vector<nn::AdamWGroup> codec_groups = ncm::adamw_groups(first.parameters(), 0.1f);
+  for (const nn::AdamWGroup& group : codec_groups) {
+    for (const nn::NamedParam& param : group.params) {
+      if (param.name.find("codebook") != std::string::npos || param.name.find("tok_emb") != std::string::npos ||
+          param.name.find("pos_emb") != std::string::npos || param.name.find("dec_pos") != std::string::npos) {
+        CHECK(group.weight_decay == 0.f);
+      }
+    }
+  }
+  const std::vector<nn::AdamWGroup> model_groups = ncm::adamw_groups(model_a.parameters(), 0.1f);
+  for (const nn::AdamWGroup& group : model_groups) {
+    for (const nn::NamedParam& param : group.params) {
+      if (param.name.find("query") != std::string::npos || param.name.find("pos_emb") != std::string::npos) {
+        CHECK(group.weight_decay == 0.f);
+      }
+    }
+  }
+
   ncm::SampleConfig sample;
   sample.batch_size = 2;
   sample.temperature = 0.f;
@@ -533,6 +581,16 @@ void test_modules(nn::Context& ctx) {
   const std::vector<int64_t> ids = model_a.sample(codec, sample, sample_rng);
   CHECK(ids.size() == 16);
   for (int64_t id : ids) CHECK(id >= 0 && id < 32);
+  // Position embeddings must break Level-0 symmetry so greedy sampling does not repeat one byte.
+  bool any_diff = false;
+  for (int i = 1; i < 8; ++i) {
+    if (ids[static_cast<size_t>(i)] != ids[0]) any_diff = true;
+  }
+  CHECK(any_diff);
+  sample.temperature = 1e-38f;
+  sample.top_k = 1;
+  const std::vector<int64_t> tiny_temp = model_a.sample(codec, sample, sample_rng);
+  CHECK(tiny_temp == ids);
   sample.temperature = 0.7f;
   sample.top_k = 4;
   const std::vector<int64_t> sampled = model_a.sample(codec, sample, sample_rng);
@@ -570,13 +628,16 @@ void test_modules(nn::Context& ctx) {
   prompted.top_k = 4;
   constexpr int kDraws = 4;
   std::mt19937 mbr_rng(11);
-  std::mt19937 loop_rng(11);
+  std::mt19937 batch_rng(11);
   const std::vector<int64_t> picked =
       ncm::mbr_complete(model_a, codec, prompt, prompted, kDraws, false, false, mbr_rng);
+  ncm::SampleConfig batch_cfg = prompted;
+  batch_cfg.batch_size = kDraws;
+  const std::vector<int64_t> flat = model_a.complete_batch(codec, prompt, batch_cfg, batch_rng);
   std::vector<std::string> replies;
   std::vector<std::vector<int64_t>> windows;
   for (int draw = 0; draw < kDraws; ++draw) {
-    std::vector<int64_t> ids = model_a.complete(codec, prompt, prompted, loop_rng);
+    std::vector<int64_t> ids(flat.begin() + draw * 8, flat.begin() + (draw + 1) * 8);
     replies.push_back(ncm::continuation(ncm::bytes_from_ids(ids), prompt.size(), false));
     windows.push_back(std::move(ids));
   }

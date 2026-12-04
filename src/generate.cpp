@@ -1,5 +1,8 @@
 #include "ncm/generate.hpp"
 
+#include <algorithm>
+#include <array>
+#include <cstdint>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -11,24 +14,61 @@ namespace {
 constexpr int kChrOrder = 6;
 constexpr double kChrBeta2 = 4.0;
 
-int overlap_ngrams(const std::string& hypothesis, const std::string& reference, int order) {
-  const int n = order;
-  const int hyp_total = static_cast<int>(hypothesis.size()) - n + 1;
-  const int ref_total = static_cast<int>(reference.size()) - n + 1;
-  if (hyp_total <= 0 || ref_total <= 0) return 0;
-  std::unordered_map<std::string, int> counts;
-  counts.reserve(static_cast<size_t>(hyp_total));
-  for (int i = 0; i < hyp_total; ++i) {
-    ++counts[hypothesis.substr(static_cast<size_t>(i), static_cast<size_t>(n))];
+struct NgramProfile {
+  size_t length = 0;
+  std::array<std::unordered_map<uint64_t, int>, kChrOrder> counts;
+};
+
+uint64_t pack_ngram(const std::string& text, size_t offset, int order) {
+  uint64_t key = 0;
+  for (int k = 0; k < order; ++k) {
+    key = (key << 8) | static_cast<unsigned char>(text[offset + static_cast<size_t>(k)]);
   }
-  int overlap = 0;
-  for (int i = 0; i < ref_total; ++i) {
-    const auto found = counts.find(reference.substr(static_cast<size_t>(i), static_cast<size_t>(n)));
-    if (found == counts.end() || found->second == 0) continue;
-    --found->second;
-    ++overlap;
+  return key;
+}
+
+NgramProfile make_profile(const std::string& text) {
+  NgramProfile profile;
+  profile.length = text.size();
+  for (int order = 1; order <= kChrOrder; ++order) {
+    if (text.size() < static_cast<size_t>(order)) break;
+    const size_t total = text.size() - static_cast<size_t>(order) + 1;
+    auto& map = profile.counts[static_cast<size_t>(order - 1)];
+    map.reserve(total);
+    for (size_t i = 0; i < total; ++i) {
+      ++map[pack_ngram(text, i, order)];
+    }
   }
-  return overlap;
+  return profile;
+}
+
+float chrf_profiles(const NgramProfile& hyp, const NgramProfile& ref) {
+  if (hyp.length == 0 && ref.length == 0) return 1.f;
+  if (hyp.length == 0 || ref.length == 0) return 0.f;
+  const int effective_order = static_cast<int>(std::min<size_t>(kChrOrder, std::max(hyp.length, ref.length)));
+  double precision = 0.0;
+  double recall = 0.0;
+  for (int order = 1; order <= effective_order; ++order) {
+    if (hyp.length < static_cast<size_t>(order) || ref.length < static_cast<size_t>(order)) continue;
+    const size_t hyp_total = hyp.length - static_cast<size_t>(order) + 1;
+    const size_t ref_total = ref.length - static_cast<size_t>(order) + 1;
+    const auto& hmap = hyp.counts[static_cast<size_t>(order - 1)];
+    const auto& rmap = ref.counts[static_cast<size_t>(order - 1)];
+    const auto& smaller = hmap.size() <= rmap.size() ? hmap : rmap;
+    const auto& larger = hmap.size() <= rmap.size() ? rmap : hmap;
+    int overlap = 0;
+    for (const auto& kv : smaller) {
+      const auto found = larger.find(kv.first);
+      if (found != larger.end()) overlap += std::min(kv.second, found->second);
+    }
+    precision += static_cast<double>(overlap) / static_cast<double>(hyp_total);
+    recall += static_cast<double>(overlap) / static_cast<double>(ref_total);
+  }
+  precision /= static_cast<double>(effective_order);
+  recall /= static_cast<double>(effective_order);
+  const double denom = kChrBeta2 * precision + recall;
+  if (!(denom > 0.0)) return 0.f;
+  return static_cast<float>((1.0 + kChrBeta2) * precision * recall / denom);
 }
 
 std::string reply_text(const std::vector<int64_t>& ids, size_t prompt_len, bool plain, bool chatml) {
@@ -87,35 +127,23 @@ int reply_room(int seq_len) {
 }
 
 float chrf(const std::string& hypothesis, const std::string& reference) {
-  if (hypothesis.empty() && reference.empty()) return 1.f;
-  double precision = 0.0;
-  double recall = 0.0;
-  for (int order = 1; order <= kChrOrder; ++order) {
-    const int hyp_total = static_cast<int>(hypothesis.size()) - order + 1;
-    const int ref_total = static_cast<int>(reference.size()) - order + 1;
-    if (hyp_total <= 0 || ref_total <= 0) continue;
-    const double overlap = static_cast<double>(overlap_ngrams(hypothesis, reference, order));
-    precision += overlap / static_cast<double>(hyp_total);
-    recall += overlap / static_cast<double>(ref_total);
-  }
-  precision /= static_cast<double>(kChrOrder);
-  recall /= static_cast<double>(kChrOrder);
-  const double denom = kChrBeta2 * precision + recall;
-  if (!(denom > 0.0)) return 0.f;
-  return static_cast<float>((1.0 + kChrBeta2) * precision * recall / denom);
+  return chrf_profiles(make_profile(hypothesis), make_profile(reference));
 }
 
 size_t mbr_select(const std::vector<std::string>& candidates) {
   const size_t count = candidates.size();
   if (count == 0) throw std::invalid_argument("candidates");
   if (count == 1) return 0;
+  std::vector<NgramProfile> profiles;
+  profiles.reserve(count);
+  for (const std::string& text : candidates) profiles.push_back(make_profile(text));
   size_t best = 0;
   double best_score = -1.0;
   for (size_t i = 0; i < count; ++i) {
     double sum = 0.0;
     for (size_t j = 0; j < count; ++j) {
       if (i == j) continue;
-      sum += static_cast<double>(chrf(candidates[i], candidates[j]));
+      sum += static_cast<double>(chrf_profiles(profiles[i], profiles[j]));
     }
     const double mean = sum / static_cast<double>(count - 1);
     if (mean > best_score) {
@@ -131,14 +159,20 @@ std::vector<int64_t> mbr_complete(ConceptModel& model, Codec& codec, const std::
                                   std::mt19937& rng) {
   if (candidates < 1) throw std::invalid_argument("candidates");
   if (plain && chatml) throw std::invalid_argument("chatml");
+  if (cfg.batch_size != 1) throw std::invalid_argument("batch");
   if (candidates == 1 || !(cfg.temperature > 0.f)) return model.complete(codec, prompt, cfg, rng);
 
+  SampleConfig batch_cfg = cfg;
+  batch_cfg.batch_size = candidates;
+  const std::vector<int64_t> flat = model.complete_batch(codec, prompt, batch_cfg, rng);
+  const size_t seq = static_cast<size_t>(model.config().seq_len);
   std::vector<std::vector<int64_t>> windows;
   std::vector<std::string> replies;
   windows.reserve(static_cast<size_t>(candidates));
   replies.reserve(static_cast<size_t>(candidates));
   for (int i = 0; i < candidates; ++i) {
-    std::vector<int64_t> ids = model.complete(codec, prompt, cfg, rng);
+    const auto begin = flat.begin() + static_cast<std::ptrdiff_t>(static_cast<size_t>(i) * seq);
+    std::vector<int64_t> ids(begin, begin + static_cast<std::ptrdiff_t>(seq));
     replies.push_back(reply_text(ids, prompt.size(), plain, chatml));
     windows.push_back(std::move(ids));
   }

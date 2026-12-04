@@ -7,6 +7,7 @@
 
 #include "nn/context.hpp"
 
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -157,8 +158,11 @@ void answer(ncm::ConceptModel& model, ncm::Codec& codec, std::vector<Turn>& hist
                                                    : ncm::continuation(window, prompt.size(), style == Style::Plain);
   print_reply(reply, style);
   if (commit) {
+    std::string stored = reply;
+    // build_prompt emits "\nAssistant: " with one space, so avoid doubling a leading space.
+    if (style == Style::Tags && !stored.empty() && stored.front() == ' ') stored.erase(stored.begin());
     history = std::move(kept);
-    history.push_back(Turn{line, reply});
+    history.push_back(Turn{line, std::move(stored)});
   }
 }
 
@@ -175,6 +179,9 @@ int main(int argc, char** argv) {
     nn::Context ctx;
     ncm::Codec codec = ncm::Codec::load(ctx, codec_path);
     ncm::ConceptModel model = ncm::ConceptModel::load(ctx, model_path);
+    ncm::require_pair(codec.config(), model.config());
+    if (!(opt.temperature >= 0.f) || !std::isfinite(opt.temperature)) throw std::invalid_argument("temperature");
+    if (opt.top_k < 0 || opt.top_k > model.config().codebook_size) throw std::invalid_argument("top_k");
     ncm::SampleConfig sample;
     sample.batch_size = 1;
     sample.temperature = opt.temperature;

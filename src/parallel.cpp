@@ -19,7 +19,7 @@ struct DepthGuard {
 };
 
 struct Job {
-  std::atomic<int> next{0};
+  std::atomic<int64_t> next{0};
   int count = 0;
   int chunk = 1;
   void* ctx = nullptr;
@@ -46,6 +46,13 @@ class Pool {
   ~Pool() { shutdown(); }
 
   void run(int count, int64_t work_per_index, void* ctx, detail::IndexRangeFn fn) {
+    // Serialize external callers; if the pool is already busy, run inline to avoid blocking or races.
+    std::unique_lock<std::mutex> run_lock(run_mu_, std::try_to_lock);
+    if (!run_lock.owns_lock()) {
+      DepthGuard guard;
+      fn(ctx, 0, count);
+      return;
+    }
     DepthGuard guard;
     Job job;
     job.count = count;
@@ -87,10 +94,10 @@ class Pool {
   void execute(Job& job) {
     try {
       for (;;) {
-        const int start = job.next.fetch_add(job.chunk, std::memory_order_relaxed);
+        const int64_t start = job.next.fetch_add(job.chunk, std::memory_order_relaxed);
         if (start >= job.count) break;
-        const int end = std::min(job.count, start + job.chunk);
-        job.fn(job.ctx, start, end);
+        const int end = static_cast<int>(std::min<int64_t>(job.count, start + job.chunk));
+        job.fn(job.ctx, static_cast<int>(start), end);
       }
     } catch (...) {
       std::lock_guard<std::mutex> lock(job.error_mu);
@@ -106,7 +113,7 @@ class Pool {
   void loop() {
     // Stay inside parallel_for so a task that calls it again runs inline.
     depth = 1;
-    int seen = 0;
+    uint64_t seen = 0;
     for (;;) {
       Job* job = nullptr;
       {
@@ -132,12 +139,13 @@ class Pool {
     workers_.clear();
   }
 
+  std::mutex run_mu_;
   std::mutex mu_;
   std::condition_variable cv_;
   std::condition_variable done_;
   std::vector<std::thread> workers_;
   Job* current_ = nullptr;
-  int epoch_ = 0;
+  uint64_t epoch_ = 0;
   bool stop_ = false;
 };
 

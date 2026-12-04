@@ -6,6 +6,8 @@
 
 #include "nn/context.hpp"
 
+#include <cmath>
+#include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -15,6 +17,10 @@
 #include <system_error>
 
 namespace {
+
+volatile std::sig_atomic_t g_stop = 0;
+
+void handle_signal(int) { g_stop = 1; }
 
 struct Options {
   std::filesystem::path from;
@@ -160,7 +166,7 @@ std::string reply_of(ncm::ConceptModel& model, ncm::Codec& codec, const std::str
   const std::string window = ncm::bytes_from_ids(ids);
   std::string reply =
       chatml ? ncm::chatml_continuation(window, prompt.size()) : ncm::continuation(window, prompt.size(), plain);
-  if (!chatml && !reply.empty() && reply.front() == ' ') reply.erase(reply.begin());
+  if (!chatml && !plain && !reply.empty() && reply.front() == ' ') reply.erase(reply.begin());
   return reply;
 }
 
@@ -212,21 +218,15 @@ int main(int argc, char** argv) {
     nn::Context ctx;
     ncm::Codec codec = ncm::Codec::load(ctx, codec_path);
     ncm::ConceptModel model = ncm::ConceptModel::load(ctx, model_path);
+    ncm::require_pair(codec.config(), model.config());
+    if (!std::isfinite(opt.wd) || opt.wd < 0.f) throw std::invalid_argument("weight_decay");
+    if (!(opt.temperature >= 0.f) || !std::isfinite(opt.temperature)) throw std::invalid_argument("temperature");
+    if (opt.top_k < 0 || opt.top_k > model.config().codebook_size) throw std::invalid_argument("top_k");
     const std::string full_prompt =
         chatml ? ncm::chatml_prompt(prompt) : (plain ? prompt : "User: " + prompt + "\nAssistant:");
     const int seq = codec.config().seq_len;
     if (full_prompt.size() > static_cast<size_t>(seq - ncm::reply_room(seq))) throw std::invalid_argument("seq_len");
-    std::filesystem::create_directories(opt.out);
-    std::printf("turns %zu\n", turns);
-    std::printf("bytes %zu\n", text.size());
-    std::printf("seq_len %d\n", codec.config().seq_len);
-    if (opt.codec_steps < 1) {
-      std::printf("codec frozen\n");
-    }
-    std::fflush(stdout);
 
-    ncm::Corpus corpus(text);
-    std::mt19937 rng(opt.seed);
     ncm_example::FitRequest fit;
     fit.lr = opt.lr;
     fit.min_lr = opt.min_lr;
@@ -241,16 +241,36 @@ int main(int argc, char** argv) {
     fit.grad_clip_norm = opt.clip;
     fit.codec_path = opt.out / "codec.bin";
     fit.model_path = opt.out / "model.bin";
+    fit.stop_flag = &g_stop;
     if (fit.codec_steps > 0) ncm::validate(ncm_example::make_config(fit, fit.codec_steps, fit.codec_path));
     if (fit.model_steps > 0) ncm::validate(ncm_example::make_config(fit, fit.model_steps, fit.model_path));
 
-    ncm_example::fit_codec(ctx, codec, corpus, fit, rng);
-    ncm_example::fit_model(ctx, model, codec, corpus, fit, rng);
-    codec.save(fit.codec_path);
-    model.save(fit.model_path);
+    std::filesystem::create_directories(opt.out);
+    std::printf("turns %zu\n", turns);
+    std::printf("bytes %zu\n", text.size());
+    std::printf("seq_len %d\n", codec.config().seq_len);
+    if (opt.codec_steps < 1) {
+      std::printf("codec frozen\n");
+    }
+    std::fflush(stdout);
+
+    std::signal(SIGINT, handle_signal);
+    std::signal(SIGTERM, handle_signal);
+
+    ncm::Corpus corpus(text);
+    std::mt19937 rng(opt.seed);
+    bool stopped = ncm_example::fit_codec(ctx, codec, corpus, fit, rng);
+    if (fit.codec_steps < 1) codec.save(fit.codec_path);
+    if (!stopped) {
+      stopped = ncm_example::fit_model(ctx, model, codec, corpus, fit, rng);
+      if (fit.model_steps < 1) model.save(fit.model_path);
+    } else if (!std::filesystem::is_regular_file(fit.model_path)) {
+      model.save(fit.model_path);
+    }
     std::printf("wrote %s\n", fit.codec_path.string().c_str());
     std::printf("wrote %s\n", fit.model_path.string().c_str());
     std::fflush(stdout);
+    if (stopped) return 0;
 
     ncm::SampleConfig sample;
     sample.batch_size = 1;

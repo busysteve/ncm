@@ -79,7 +79,7 @@ The learning rate is `learning_rate_at`. With the default warmup of 0, step 1 is
 
 `--log-every` defaults to 10, and 0 is silent. A step is printed when it is a multiple of that interval. `--ckpt-every` defaults to 100, and 0 saves only at the end of the stage. After both stages, the program writes both files again, including a stage that was frozen. AdamW moments are not in the file.
 
-Decay is `--wd`, default 0.1. `adamw_groups` decays a rank-2 tensor unless its name contains `norm` or `ln`, or ends in `.bias`. Embeddings and the generator query decay. Norms do not.
+Decay is `--wd`, default 0.1. `adamw_groups` decays a rank-2 tensor unless its name contains `norm`, `ln`, `codebook`, `tok_emb`, `pos_emb`, `dec_pos`, or `query`, or ends in `.bias`. Linear projection weights decay; norms, codebooks, embeddings, and queries do not.
 
 ## Codec training
 
@@ -106,7 +106,7 @@ flowchart TD
 
 `z_hat` starts at zero. Level `k` does not quantize `z`. It quantizes the residual left by the coarser levels, after that residual has been averaged down to `ell_k` positions. The average is `downsample`: each code owns a token span from `token_span`, and those spans partition the window. When `ell_k` divides `seq_len` the spans are equal. When it does not, neighboring spans differ by one byte. The chosen codebook vector is then repeated across that same span and added into `z_hat`. The repeat is the reconstruction operator. The value that enters `z_hat` is the codebook row, not the pooled residual.
 
-Nearest-code search runs on the host. It is squared Euclidean distance, and a tie keeps the smaller index, so the same vector and table always pick the same row. Independent rows of that search run together when a level has many positions. When a level has only a few positions, each row's scan is split across the vocabulary, and the chunk winners are merged from the low index upward, so a tie still keeps the smaller index. The span average, the repeat, the residual add, and the per-element split into `grad_z` and `grad_code` use the same pool. A short loop stays on the caller. The code index has no gradient. The selected row is gathered through `nn::Embedding` so the backward still has a tape. Codebook rows are initialized `N(0, 1)`.
+Nearest-code search runs on the host. It is squared Euclidean distance, and a tie keeps the smaller index, so the same vector and table always pick the same row. Independent rows of that search run together when a level has many positions. When a level has only a few positions, each row's scan is split across the vocabulary, and the chunk winners are merged from the low index upward, so a tie still keeps the smaller index. The span average, the repeat, the residual add, and the per-element split into `grad_z` and `grad_code` use the same pool. A short loop stays on the caller. The code index has no gradient. The selected row is recorded on `nn::Embedding` so the backward still has a tape, and gathered in float32. Codebook rows are initialized `N(0, 1 / sqrt(embed_dim))`.
 
 The decoder reads the whole `z_hat` and produces a logit vector per byte. The reconstruction term is `sequence_cross_entropy` of those logits against the input ids. It is a mean over the window.
 
@@ -138,16 +138,16 @@ Both are evaluated at the sampled cutoff, on the `z_hat` built from that prefix.
 
 ### The backward
 
-The code index is discrete, so the reconstruction gradient is copied across it with a straight-through estimator. The decoder gradient with respect to `z_hat` is `grad_hat`. The encoder and the codebooks then see different combinations:
+The code index is discrete, so the reconstruction gradient is copied across it with a straight-through estimator. The decoder gradient with respect to `z_hat` is `grad_hat`. The encoder and each kept codebook level `k = 0 .. cutoff - 1` then see separated terms:
 
 ```
-grad_z    = grad_hat + beta * (2 / N) * (z - z_hat)
-grad_code = grad_hat +         (2 / N) * (z_hat - z)
+grad_z      = grad_hat + beta * (2 / (N * cutoff)) * sum_k (z - z_hat_k)
+grad_code_k =                   (2 / (N * cutoff)) * (z_hat_k - z)
 ```
 
-`grad_z` is applied at the encoder output. That is the token gradient, as if the quantizer were the identity, plus the commitment pull. It flows through the encoder trunk into the token embedding and the position embedding.
+`grad_z` is applied at the encoder output. That is the token gradient, as if the quantizer were the identity, plus the commitment pull averaged across the kept levels. It flows through the encoder trunk into the token embedding and the position embedding.
 
-`grad_code` is applied at `z_hat`. The token gradient reaches the selected rows because `z_hat` is a sum of those rows. The codebook term pulls the same rows toward `z`. `upsample_adjoint` sums the byte-level gradient back onto the code that owned each span, which is the gradient of the repeat. `nn::Embedding::backward` scatters that sum into the selected rows. Levels are walked from fine to coarse. Each level's book is updated from the same `grad_code`, through its own span map.
+`grad_code_k` is applied only to level `k`'s codebook (without `grad_hat`, matching the VQ-VAE stop-gradient). `upsample_adjoint` sums the byte-level gradient back onto the code that owned each span, and `nn::Embedding::backward` scatters that sum into the selected rows.
 
 The encoder does not receive the codebook term. That term stops at `z`. The codebooks do not receive the commitment term. That term stops at `z_hat`.
 

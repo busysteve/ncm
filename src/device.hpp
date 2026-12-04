@@ -17,6 +17,11 @@ inline nn::Tensor& hold(std::optional<nn::Tensor>& slot, nn::Context& ctx, std::
   return *slot;
 }
 
+inline nn::IndexTensor& hold_ids(std::optional<nn::IndexTensor>& slot, nn::Context& ctx, std::vector<int> shape) {
+  if (!slot || slot->shape() != shape) slot.emplace(ctx, std::move(shape));
+  return *slot;
+}
+
 inline void upload(nn::Tensor& dst, const std::vector<float>& src) {
   dst.copy_from_host(src.data(), static_cast<int64_t>(src.size()));
   dst.context().synchronize();

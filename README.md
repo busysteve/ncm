@@ -100,11 +100,11 @@ Nearest-code search, the length resize, the residual add, and the generator quer
 
 | Preset | Layers | `d_model` | Heads | `d_ff` | Dropout | Corruption | RoPE theta | Codec parameters | Model parameters |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| tiny | 2 | 64 | 4 | 128 | 0 | 0.1 | 1e4 | 133696 | 86592 |
-| small | 6 | 256 | 8 | 512 | 0.1 | 0.1 | 1e4 | 3706624 | 4068352 |
-| medium | 8 | 512 | 8 | 1024 | 0.1 | 0.1 | 1e4 | 23078400 | 22033408 |
-| base | 12 | 768 | 12 | 2048 | 0.1 | 0.05 | 1e5 | 28516992 | 88402944 |
+| tiny | 2 | 64 | 4 | 128 | 0 | 0.1 | 1e4 | 135744 | 100928 |
+| small | 6 | 256 | 8 | 512 | 0.1 | 0.1 | 1e4 | 3739392 | 4887552 |
+| medium | 8 | 512 | 8 | 1024 | 0.1 | 0.1 | 1e4 | 23340544 | 30684160 |
+| base | 12 | 768 | 12 | 2048 | 0.1 | 0.05 | 1e5 | 28910208 | 120646656 |
 
-`train_tiny` prints these counts from `parameter_count`. Tiny, small, and medium generators have `d_model == embed_dim`, so they have no projection. Base projects 384 to 768. Float32 storage is four bytes per parameter: 0.53 MB and 0.35 MB for tiny, 14.83 MB and 16.27 MB for small, 92.31 MB and 88.13 MB for medium, and 114.07 MB and 353.61 MB for base, codec then generator. Gradients are a second buffer of the same size. AdamW keeps a first and second moment on top of that, and those moments are not in the checkpoint.
+`train_tiny` prints these counts from `parameter_count`. Tiny, small, and medium generators have `d_model == embed_dim`, so they have no projection. Base projects 384 to 768. Float32 storage is four bytes per parameter: 0.54 MB and 0.40 MB for tiny, 14.96 MB and 19.55 MB for small, 93.36 MB and 122.74 MB for medium, and 115.64 MB and 482.59 MB for base, codec then generator. Gradients are a second buffer of the same size. AdamW keeps a first and second moment on top of that, and those moments are not in the checkpoint.
 
 Released under [CC0](LICENSE).

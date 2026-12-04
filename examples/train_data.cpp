@@ -5,6 +5,8 @@
 
 #include "nn/context.hpp"
 
+#include <cmath>
+#include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -14,6 +16,10 @@
 #include <string>
 
 namespace {
+
+volatile std::sig_atomic_t g_stop = 0;
+
+void handle_signal(int) { g_stop = 1; }
 
 struct Options {
   std::filesystem::path json;
@@ -247,15 +253,24 @@ int main(int argc, char** argv) {
     fit.grad_clip_norm = opt.clip;
     fit.codec_path = codec_file;
     fit.model_path = model_file;
+    fit.stop_flag = &g_stop;
+    if (!std::isfinite(opt.wd) || opt.wd < 0.f) throw std::invalid_argument("weight_decay");
     if (fit.codec_steps > 0) ncm::validate(ncm_example::make_config(fit, fit.codec_steps, fit.codec_path));
     if (fit.model_steps > 0) ncm::validate(ncm_example::make_config(fit, fit.model_steps, fit.model_path));
 
-    ncm_example::fit_codec(ctx, *codec, corpus, fit, rng);
-    ncm_example::fit_model(ctx, *model, *codec, corpus, fit, rng);
-    codec->save(fit.codec_path);
-    model->save(fit.model_path);
-    std::printf("wrote %s\n", fit.codec_path.string().c_str());
-    std::printf("wrote %s\n", fit.model_path.string().c_str());
+    std::signal(SIGINT, handle_signal);
+    std::signal(SIGTERM, handle_signal);
+
+    const bool codec_stopped = ncm_example::fit_codec(ctx, *codec, corpus, fit, rng);
+    if (!codec_stopped) {
+      ncm_example::fit_model(ctx, *model, *codec, corpus, fit, rng);
+    }
+    if (fit.codec_steps > 0 || !std::filesystem::is_regular_file(fit.codec_path)) {
+      std::printf("wrote %s\n", fit.codec_path.string().c_str());
+    }
+    if (!codec_stopped && (fit.model_steps > 0 || !std::filesystem::is_regular_file(fit.model_path))) {
+      std::printf("wrote %s\n", fit.model_path.string().c_str());
+    }
     std::fflush(stdout);
     return 0;
   } catch (const std::exception& error) {

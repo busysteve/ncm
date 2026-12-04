@@ -22,8 +22,6 @@ int64_t span_work(int seq, int ell, int dim) {
 int nearest_row_split(const float* row, const float* table, const float* norm2, int vocab, int dim) {
   const int chunks = std::min(vocab, host_threads());
   if (chunks < 2) return nearest_code(row, table, norm2, vocab, dim);
-  float row_norm = 0.f;
-  for (int d = 0; d < dim; ++d) row_norm += row[d] * row[d];
   struct Best {
     int index;
     float dist;
@@ -39,7 +37,7 @@ int nearest_row_split(const float* row, const float* table, const float* norm2, 
       const float* entry = table + static_cast<int64_t>(v) * dim;
       float dot = 0.f;
       for (int d = 0; d < dim; ++d) dot += row[d] * entry[d];
-      const float dist = row_norm + norm2[v] - 2.f * dot;
+      const float dist = norm2[v] - 2.f * dot;
       if (dist < pick_dist) {
         pick_dist = dist;
         pick = v;
@@ -56,6 +54,37 @@ int nearest_row_split(const float* row, const float* table, const float* norm2, 
     }
   }
   return pick;
+}
+
+// Tile up to 8 query rows against each codebook row to reuse table rows in L1/L2 cache.
+// Computes the exact same per-element dot product and tie-breaking order as nearest_code.
+void nearest_row_block(const float* rows, const float* table, const float* norm2, int row_begin, int row_end,
+                       int vocab, int dim, int64_t* ids) {
+  constexpr int kMaxBlock = 8;
+  const int count = row_end - row_begin;
+  int best[kMaxBlock];
+  float best_dist[kMaxBlock];
+  const float* row_ptrs[kMaxBlock];
+  for (int i = 0; i < count; ++i) {
+    best[i] = 0;
+    best_dist[i] = std::numeric_limits<float>::infinity();
+    row_ptrs[i] = rows + static_cast<int64_t>(row_begin + i) * dim;
+  }
+  for (int v = 0; v < vocab; ++v) {
+    const float* entry = table + static_cast<int64_t>(v) * dim;
+    const float nv = norm2[v];
+    for (int i = 0; i < count; ++i) {
+      const float* r = row_ptrs[i];
+      float dot = 0.f;
+      for (int d = 0; d < dim; ++d) dot += r[d] * entry[d];
+      const float dist = nv - 2.f * dot;
+      if (dist < best_dist[i]) {
+        best_dist[i] = dist;
+        best[i] = v;
+      }
+    }
+  }
+  for (int i = 0; i < count; ++i) ids[row_begin + i] = best[i];
 }
 
 }  // namespace
@@ -135,8 +164,13 @@ void nearest_codes(const float* rows, const float* table, const float* norm2, in
     }
     return;
   }
-  parallel_for(nrows, std::max<int64_t>(row_work, 1), [&](int row) {
-    ids[row] = nearest_code(rows + static_cast<int64_t>(row) * dim, table, norm2, vocab, dim);
+  constexpr int kBlock = 8;
+  const int blocks = (nrows + kBlock - 1) / kBlock;
+  const int64_t block_work = std::max<int64_t>(row_work * std::min(nrows, kBlock), 1);
+  parallel_for(blocks, block_work, [&](int block) {
+    const int begin = block * kBlock;
+    const int end = std::min(nrows, begin + kBlock);
+    nearest_row_block(rows, table, norm2, begin, end, vocab, dim, ids);
   });
 }
 

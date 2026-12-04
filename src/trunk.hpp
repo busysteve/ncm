@@ -26,7 +26,6 @@ class Trunk {
   void train(bool on);
 
  private:
-  nn::Context* ctx_ = nullptr;
   int d_model_ = 0;
   std::vector<std::unique_ptr<nn::TransformerBlock>> blocks_;
   std::unique_ptr<nn::Layer> norm_;

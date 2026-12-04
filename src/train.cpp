@@ -58,13 +58,15 @@ void validate(const TrainConfig& config) {
 }
 
 float learning_rate_at(const TrainConfig& config, int step) {
+  if (step < 1) return config.warmup_steps > 0 ? 0.f : config.learning_rate;
   if (config.warmup_steps > 0 && step <= config.warmup_steps) {
     // Endpoints are exact. lr * n / n and cos(pi) do not round-trip in float.
     if (step == config.warmup_steps) return config.learning_rate;
     return config.learning_rate * static_cast<float>(step) / static_cast<float>(config.warmup_steps);
   }
   if (config.max_steps > config.warmup_steps) {
-    if (step == config.max_steps) return config.min_lr;
+    if (config.warmup_steps == 0 && config.max_steps == 1) return config.learning_rate;
+    if (step >= config.max_steps) return config.min_lr;
     const float progress = static_cast<float>(step - config.warmup_steps) /
                            static_cast<float>(config.max_steps - config.warmup_steps);
     const float cosine = std::cos(kPi * progress);

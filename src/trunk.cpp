@@ -40,7 +40,7 @@ void prefix_params(std::vector<nn::NamedParam>& out, const nn::Layer& layer, con
 Trunk::~Trunk() = default;
 
 Trunk::Trunk(nn::Context& ctx, int layers, const nn::TransformerBlockSpec& spec, int head_out, std::mt19937& rng)
-    : ctx_(&ctx), d_model_(spec.d_model) {
+    : d_model_(spec.d_model) {
   if (layers < 0 || head_out < 0 || spec.d_model < 1) throw std::invalid_argument("layers");
   blocks_.reserve(static_cast<size_t>(layers));
   for (int i = 0; i < layers; ++i) {
@@ -68,6 +68,7 @@ const nn::Tensor& Trunk::forward(const nn::Tensor& input) {
 
 const nn::Tensor& Trunk::backward(const nn::Tensor& grad) {
   if (!forwarded_) throw nn::Error("trunk backward");
+  forwarded_ = false;
   const nn::Tensor* g = &grad;
   if (head_) g = &head_->backward(*g);
   g = &norm_->backward(*g);

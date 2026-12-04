@@ -3,6 +3,7 @@
 #include "ncm/presets.hpp"
 #include "ncm/train.hpp"
 
+#include <csignal>
 #include <cstdio>
 #include <filesystem>
 #include <random>
@@ -23,6 +24,7 @@ struct FitRequest {
   float grad_clip_norm = 1.f;
   std::filesystem::path codec_path;
   std::filesystem::path model_path;
+  volatile std::sig_atomic_t* stop_flag = nullptr;
 };
 
 inline ncm::TrainConfig make_config(const FitRequest& request, int steps, const std::filesystem::path& path) {
@@ -37,22 +39,24 @@ inline ncm::TrainConfig make_config(const FitRequest& request, int steps, const 
   config.ckpt_every = request.ckpt_every;
   config.grad_clip_norm = request.grad_clip_norm;
   config.checkpoint_path = path;
+  config.stop_flag = request.stop_flag;
   return config;
 }
 
-inline void fit_codec(nn::Context& ctx, ncm::Codec& codec, const ncm::Corpus& corpus, const FitRequest& request,
+inline bool fit_codec(nn::Context& ctx, ncm::Codec& codec, const ncm::Corpus& corpus, const FitRequest& request,
                       std::mt19937& rng) {
-  if (request.codec_steps < 1) return;
+  if (request.codec_steps < 1) return false;
   std::printf("codec\n");
   std::fflush(stdout);
   nn::AdamW opt(ncm::adamw_groups(codec.parameters(), request.weight_decay), request.lr, 0.9f, 0.95f, 1e-8f);
   ncm::CodecTrainer trainer(ctx, codec, opt, corpus, make_config(request, request.codec_steps, request.codec_path));
   trainer.fit(rng);
+  return request.stop_flag != nullptr && *request.stop_flag != 0;
 }
 
-inline void fit_model(nn::Context& ctx, ncm::ConceptModel& model, ncm::Codec& codec, const ncm::Corpus& corpus,
+inline bool fit_model(nn::Context& ctx, ncm::ConceptModel& model, ncm::Codec& codec, const ncm::Corpus& corpus,
                       const FitRequest& request, std::mt19937& rng) {
-  if (request.model_steps < 1) return;
+  if (request.model_steps < 1) return false;
   std::printf("model\n");
   std::fflush(stdout);
   codec.eval();
@@ -60,6 +64,7 @@ inline void fit_model(nn::Context& ctx, ncm::ConceptModel& model, ncm::Codec& co
   ncm::ConceptTrainer trainer(ctx, model, codec, opt, corpus,
                               make_config(request, request.model_steps, request.model_path));
   trainer.fit(rng);
+  return request.stop_flag != nullptr && *request.stop_flag != 0;
 }
 
 }  // namespace ncm_example

@@ -51,9 +51,9 @@ ncm::CodecStep result = codec.step(batch, rng, /*grad_scale=*/1.f, /*backward=*/
 
 `encode` returns one vector of code ids per level, row-major `(batch, ell_k)`, using every level and no dropout tape. `decode` argmaxes token ids from a host `z_hat` of length `batch * seq_len * embed_dim`. `add_level` gathers that level's codes on the host and adds their repeat to `z_hat`.
 
-The encoder is a token embedding, a learned position embedding, LayerNorm transformer blocks (`use_rope` false, `causal` false), and a final LayerNorm. Each codebook is an `nn::Embedding` re-initialized `N(0, 1)`. The decoder is RoPE blocks when `rope` is true, a final RMSNorm, and a bias-free linear map to the text vocab. Nearest code breaks ties toward the smaller index.
+The encoder is a token embedding, a learned position embedding, LayerNorm transformer blocks (`use_rope` false, `causal` false), and a final LayerNorm. Each codebook is an `nn::Embedding` initialized `N(0, 1 / sqrt(embed_dim))`. The decoder adds a learned position embedding (`dec_pos`), runs RoPE blocks when `rope` is true, a final RMSNorm, and a bias-free linear map to the text vocab. Nearest code breaks ties toward the smaller index.
 
-On the backward, the decoder gradient is copied onto the encoder latent. The encoder also receives `commitment_cost * (2 / N) * (z - z_hat)`, and each selected code receives `(2 / N) * (z_hat - z)`, with `N = batch * seq_len * embed_dim`. Both are multiplied by `grad_scale`. The code gradient is summed onto the code vectors with the upsample adjoint, then scattered through `nn::Embedding::backward`.
+On the backward, the decoder gradient is copied onto the encoder latent (straight-through estimator). Per-level residual squared errors over levels `0 .. cutoff - 1` drive the commitment term `commitment_cost * (2 / (N * cutoff)) * sum_k (z - z_hat_k)` on the encoder and `(2 / (N * cutoff)) * (z_hat_k - z)` on each level's selected codes (without the decoder gradient), with `N = batch * seq_len * embed_dim`. Both are multiplied by `grad_scale`. The code gradient is summed onto the code vectors with the upsample adjoint, then scattered through `nn::Embedding::backward`.
 
 ## Concept model
 
@@ -71,13 +71,13 @@ ncm::ModelStep model_step = model.step(batch, codec, rng, /*grad_scale=*/1.f, /*
 
 `require_pair` throws `codec` unless `seq_len`, `embed_dim`, `codebook_size`, and `levels` match. `step` reads the codec and does not update it. Leave the codec in `eval` so its dropout stays off.
 
-Level `k` is predicted from the cumulative reconstruction of levels `0 .. k-1`. That vector is downsampled to length `ell_k`. When `embed_dim != d_model`, a bias-free linear map projects it. A learned query row for that level is added at every position, so level 0 is not a zero input. The trunk is bidirectional RoPE blocks, a final RMSNorm, and a bias-free linear map to `codebook_size`. The cross-entropy uses the clean codes. After the forward, each conditioning code is replaced with a different code from the same book with probability `corruption`, and that corrupted code is what `add_level` writes into `z_hat` for the next level.
+Level `k` is predicted from the cumulative reconstruction of levels `0 .. k-1`. That vector is downsampled to length `ell_k`. When `embed_dim != d_model`, a bias-free linear map projects it. A learned query row for that level and a learned per-position embedding (`pos_emb`, indexed by each code span's midpoint) are added at every position, so level 0 breaks positional symmetry. The trunk is bidirectional RoPE blocks and a final RMSNorm, followed by a per-level bias-free linear head (`head.<level>`) to `codebook_size`. The cross-entropy uses the clean codes. After the forward, each conditioning code is replaced with a different code from the same book with probability `corruption`, and that corrupted code is what `add_level` writes into `z_hat` for the next level.
 
 The level weight is `w_k = ell_k^(-alpha) / sum_j ell_j^(1 - alpha)`. Alpha 0 gives every code an equal share. Alpha 1 gives every level an equal share. `sequence_cross_entropy` returns a mean, so the backward scales that gradient by `grad_scale * w_k * ell_k`. The reported loss is `sum_k (w_k * ell_k) * mean_nll_k`.
 
 `sample` puts the model and the codec in `eval`. `temperature` 0 is argmax. A positive temperature draws from the softmax. `top_k` keeps the `k` largest scores, and a tie at the cutoff stays in the set. The result is row-major token ids, `batch_size * seq_len`.
 
-`complete` is the prompted form of that loop. `batch_size` must be 1. An empty prompt throws `text`. A prompt whose length is `seq_len` or more throws `seq_len`. A byte at or above the codec `vocab_size` throws `byte`. The prompt is written at the start of one window. The remaining positions are spaces when the vocabulary includes byte 32, and 0 otherwise. `encode` reads that window. A code whose `token_span` ends at or before the prompt length keeps the encoded id. A code that crosses the boundary is sampled. `decode` then returns `seq_len` token ids. The caller takes the suffix with `continuation`.
+`complete` is the prompted form of that loop. `batch_size` must be 1 (`complete_batch` accepts any positive `batch_size`). An empty prompt throws `text`. A prompt whose length is `seq_len` or more throws `seq_len`. A byte at or above the codec `vocab_size` throws `byte`. The prompt is written at the start of one window. The remaining positions are spaces when the vocabulary includes byte 32, and 0 otherwise. `encode_latent` reads that window. A code whose `token_span` ends at or before the prompt length re-quantizes `(z_prompt - z_hat)` against that level's codebook so locked finer codes stay consistent with sampled coarser spans. A code that crosses the boundary is sampled. `decode` then returns `seq_len` token ids. The caller takes the suffix with `continuation`.
 
 `mbr_complete` runs that draw `candidates` times and returns one window. The reply of each window is `chatml_continuation` when `chatml` is set, and `continuation` otherwise. `chrf` scores a reply against each other reply. The window with the highest mean score is kept. A tie keeps the earlier draw. `chrf` is character n-gram F-score, orders 1 through 6, beta 2. The candidate is the hypothesis and the other reply is the reference. This is the minimum Bayes risk pick in Kumbong et al., Appendix F.4. `candidates` below 1 throws `candidates`. `plain` and `chatml` together throw `chatml`. Temperature 0, and `candidates` 1, call `complete` once. `mbr_select` is the same pick on a list of strings. An empty list throws `candidates`. One string returns 0.
 
@@ -116,11 +116,11 @@ YYYY-MM-DD hh:mm:ss.sss step %d loss %.6f lr %.8g grad_norm %.6f
 
 and calls `codec.eval()` once. It does not step the codec. A periodic checkpoint, a stop, or the last step writes `checkpoint_path` when that path is set. `ckpt_every` 0 writes only at the end and on stop. A set `stop_flag` returns the step it observed after saving. The log line is `YYYY-MM-DD hh:mm:ss.sss stop step %d`.
 
-`adamw_groups` builds contiguous decay groups in `parameters()` order. A rank-2 tensor decays unless its name contains `norm` or `ln`, or ends in `.bias`. A negative or non-finite weight decay throws `weight_decay`.
+`adamw_groups` builds contiguous decay groups in `parameters()` order. A rank-2 tensor decays unless its name contains `norm`, `ln`, `codebook`, `tok_emb`, `pos_emb`, `dec_pos`, or `query`, or ends in `.bias`. A negative or non-finite weight decay throws `weight_decay`.
 
 ## Checkpoint
 
-`Codec::save` and `ConceptModel::save` write a little-endian file. The magic is the four bytes `NCM1`. The next `uint32` is version 1. The next `uint32` is kind 1 for a codec and kind 2 for a model. Then the config fields, then the named float32 parameters. Moments are not stored. `load` throws `checkpoint` on a bad magic, a bad version, a kind mismatch, a missing name, an extra name, a length mismatch, or trailing bytes. The parent directory must already exist.
+`Codec::save` and `ConceptModel::save` write a little-endian file atomically via a temporary file rename. The magic is the four bytes `NCM1`. The next `uint32` is version 1. The next `uint32` is kind 1 for a codec and kind 2 for a model. Then the config fields, then the named float32 parameters. Moments are not stored. `load` throws `checkpoint` on a bad magic, a bad version, a kind mismatch, a missing name, an extra name, a length mismatch, non-finite weights, or trailing bytes. The parent directory must already exist.
 
 Codec fields, in order:
 
@@ -146,7 +146,7 @@ Model fields, in order:
 | uint32 | parameter count |
 | record | same parameter record as the codec |
 
-Parameter names follow the `nn` layers, with a prefix. Codec prefixes are `tok_emb.`, `pos_emb.`, `enc.`, `codebook.<level>.`, and `dec.`. Model prefixes are `query.weight`, `project.` when the widths differ, and `block.`.
+Parameter names follow the `nn` layers, with a prefix. Codec prefixes are `tok_emb.`, `pos_emb.`, `enc.`, `codebook.<level>.`, `dec_pos.`, and `dec.`. Model prefixes are `query.weight`, `pos_emb.weight`, `project.` when the widths differ, `block.`, and `head.<level>.`.
 
 ## Train from dialogue JSON
 

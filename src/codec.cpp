@@ -45,15 +45,24 @@ struct Codec::Impl {
     const nn::TransformerBlockSpec spec =
         block_spec(dim, config.num_heads, config.d_ff, config.dropout, false, config.rope_theta, config.rms_eps);
     enc = std::make_unique<Trunk>(*ctx, config.enc_layers, spec, 0, rng);
+    dec_pos = std::make_unique<nn::Embedding>(*ctx, config.seq_len, dim, rng);
     nn::TransformerBlockSpec dec_spec = spec;
     dec_spec.use_rope = config.rope;
     dec = std::make_unique<Trunk>(*ctx, config.dec_layers, dec_spec, config.vocab_size, rng);
-    books.reserve(config.levels.size());
-    for (size_t level = 0; level < config.levels.size(); ++level) {
+    const size_t nlevels = config.levels.size();
+    books.reserve(nlevels);
+    // Unit-norm-scaled codebook init (~1/sqrt(dim)) keeps initial ||e||^2 small and uniform,
+    // so nearest-code search is driven by direction rather than random norm luck.
+    const float book_std = 1.f / std::sqrt(static_cast<float>(dim));
+    for (size_t level = 0; level < nlevels; ++level) {
       books.push_back(std::make_unique<nn::Embedding>(*ctx, config.codebook_size, dim, rng));
-      nn::normal_(*books.back()->parameters()[0].value, 0.f, 1.f, rng);
-      (void)level;
+      nn::normal_(*books.back()->parameters()[0].value, 0.f, book_std, rng);
     }
+    book_ids.resize(nlevels);
+    book_grads.resize(nlevels);
+    cached_tables.resize(nlevels);
+    cached_norm2.resize(nlevels);
+    cached_valid.assign(nlevels, false);
   }
 
   std::vector<nn::NamedParam> parameters() const {
@@ -65,22 +74,52 @@ struct Codec::Impl {
     for (size_t level = 0; level < books.size(); ++level) {
       append_named(out, *books[level], "codebook." + std::to_string(level) + ".");
     }
+    append_named(out, *dec_pos, "dec_pos.");
     const std::vector<nn::NamedParam> dec_params = dec->parameters("dec.");
     out.insert(out.end(), dec_params.begin(), dec_params.end());
     return out;
   }
 
+  void invalidate_cache() const { std::fill(cached_valid.begin(), cached_valid.end(), false); }
+
   void zero_grad() {
     tok->zero_grad();
     pos->zero_grad();
     enc->zero_grad();
+    dec_pos->zero_grad();
     dec->zero_grad();
     for (const std::unique_ptr<nn::Embedding>& book : books) book->zero_grad();
   }
 
   void train(bool on) {
+    if (on || training) invalidate_cache();
+    training = on;
     enc->train(on);
     dec->train(on);
+  }
+
+  // In eval mode the codec is frozen, so host codebook copies and squared norms stay cached
+  // across steps and MBR candidates instead of downloading from the device every call.
+  const std::vector<float>& host_table(int level, std::vector<float>& scratch,
+                                       const std::vector<float>** norm2_out) const {
+    const size_t idx = static_cast<size_t>(level);
+    if (!training) {
+      if (!cached_valid[idx]) {
+        cached_tables[idx] = books[idx]->parameters()[0].value->to_host();
+        cached_norm2[idx].resize(static_cast<size_t>(config.codebook_size));
+        codebook_norm2(cached_tables[idx].data(), config.codebook_size, config.embed_dim, cached_norm2[idx].data());
+        cached_valid[idx] = true;
+      }
+      if (norm2_out != nullptr) *norm2_out = &cached_norm2[idx];
+      return cached_tables[idx];
+    }
+    scratch = books[idx]->parameters()[0].value->to_host();
+    if (norm2_out != nullptr) {
+      cached_norm2[idx].resize(static_cast<size_t>(config.codebook_size));
+      codebook_norm2(scratch.data(), config.codebook_size, config.embed_dim, cached_norm2[idx].data());
+      *norm2_out = &cached_norm2[idx];
+    }
+    return scratch;
   }
 
   void ensure_positions(int batch) {
@@ -116,42 +155,67 @@ struct Codec::Impl {
   }
 
   // z_hat starts at 0. Each kept level quantizes the residual and adds its upsample.
-  // tape gathers through the embedding so backward has a forward to pair with.
-  void quantize(const std::vector<float>& z, int batch, int cutoff, bool tape, std::vector<float>& z_hat,
-                std::vector<std::vector<int64_t>>& codes) {
+  // When backward is true, each level's codebook receives only its per-level codebook MSE gradient
+  // (stop-gradient on the decoder path), and commit_sum accumulates (z - z_hat_k) for the encoder.
+  float quantize(const std::vector<float>& z, int batch, int cutoff, bool tape, float grad_scale,
+                 std::vector<float>& z_hat, std::vector<std::vector<int64_t>>& codes,
+                 std::vector<float>* commit_sum) {
     const int seq = config.seq_len;
     const int dim = config.embed_dim;
     const int vocab = config.codebook_size;
     z_hat.assign(z.size(), 0.f);
     codes.assign(static_cast<size_t>(cutoff), {});
+    if (commit_sum != nullptr) commit_sum->assign(z.size(), 0.f);
     std::vector<float> residual = z;
+    std::vector<float> scratch_table;
+    std::vector<float> up(z.size());
+    std::vector<float> grad_cb_seq;
+    if (tape) grad_cb_seq.resize(z.size());
+    const int n = static_cast<int>(z.size());
+    const float cb_scale = tape ? (grad_scale * 2.f / (static_cast<float>(z.size()) * static_cast<float>(cutoff))) : 0.f;
+    double mse_sum = 0.0;
     for (int level = 0; level < cutoff; ++level) {
-      const int ell = config.levels[static_cast<size_t>(level)];
-      const std::vector<float> table = books[static_cast<size_t>(level)]->parameters()[0].value->to_host();
-      std::vector<float> norm2(static_cast<size_t>(vocab));
-      codebook_norm2(table.data(), vocab, dim, norm2.data());
+      const size_t idx = static_cast<size_t>(level);
+      const int ell = config.levels[idx];
+      const std::vector<float>* norm2 = nullptr;
+      const std::vector<float>& table = host_table(level, scratch_table, &norm2);
       std::vector<float> down(static_cast<size_t>(batch) * static_cast<size_t>(ell) * static_cast<size_t>(dim));
       downsample(residual.data(), batch, seq, dim, ell, down.data());
       std::vector<int64_t> ids(static_cast<size_t>(batch) * static_cast<size_t>(ell));
-      nearest_codes(down.data(), table.data(), norm2.data(), batch * ell, vocab, dim, ids.data());
-      std::vector<float> gathered(ids.size() * static_cast<size_t>(dim));
+      nearest_codes(down.data(), table.data(), norm2->data(), batch * ell, vocab, dim, ids.data());
       if (tape) {
-        nn::IndexTensor index(*ctx, {batch, ell});
+        nn::IndexTensor& index = hold_ids(book_ids[idx], *ctx, {batch, ell});
         upload_ids(index, ids);
-        gathered = books[static_cast<size_t>(level)]->forward_indices(index).to_host();
-      } else {
-        gather_rows(table.data(), ids.data(), batch * ell, vocab, dim, gathered.data());
+        // Record cache_indices_ on the embedding so backward scatters into the chosen rows.
+        (void)books[idx]->forward_indices(index);
       }
-      std::vector<float> up(z.size());
+      // Always gather from the float32 codebook table so train and eval match regardless of activation dtype.
+      std::vector<float> gathered(ids.size() * static_cast<size_t>(dim));
+      gather_rows(table.data(), ids.data(), batch * ell, vocab, dim, gathered.data());
       upsample(gathered.data(), batch, ell, dim, seq, up.data());
-      const int n = static_cast<int>(z_hat.size());
       parallel_for(n, 1, [&](int i) {
         const size_t k = static_cast<size_t>(i);
         z_hat[k] += up[k];
         residual[k] = z[k] - z_hat[k];
+        if (commit_sum != nullptr) (*commit_sum)[k] += residual[k];
+        if (tape) grad_cb_seq[k] = -cb_scale * residual[k];
       });
-      codes[static_cast<size_t>(level)] = std::move(ids);
+      double sse = 0.0;
+      for (size_t i = 0; i < z.size(); ++i) {
+        const double r = static_cast<double>(residual[i]);
+        sse += r * r;
+      }
+      mse_sum += sse / static_cast<double>(z.size());
+      if (tape) {
+        std::vector<float> rows(static_cast<size_t>(batch) * static_cast<size_t>(ell) * static_cast<size_t>(dim));
+        upsample_adjoint(grad_cb_seq.data(), batch, seq, dim, ell, rows.data());
+        nn::Tensor& slot = hold(book_grads[idx], *ctx, {batch, ell, dim});
+        upload(slot, rows);
+        books[idx]->backward(slot);
+      }
+      codes[idx] = std::move(ids);
     }
+    return static_cast<float>(mse_sum / static_cast<double>(cutoff));
   }
 
   int sample_cutoff(std::mt19937& rng) const {
@@ -165,59 +229,50 @@ struct Codec::Impl {
 
   CodecStep step(const nn::IndexTensor& tokens, std::mt19937& rng, float grad_scale, bool backward) {
     if (backward && !std::isfinite(grad_scale)) throw std::invalid_argument("grad_scale");
+    if (backward) invalidate_cache();
     const std::vector<float> z = encode_z(tokens);
     const int batch = tokens.shape()[0];
     const int cutoff = sample_cutoff(rng);
     std::vector<float> z_hat;
     std::vector<std::vector<int64_t>> codes;
-    quantize(z, batch, cutoff, backward, z_hat, codes);
+    std::vector<float> commit_sum;
+    const float mse = quantize(z, batch, cutoff, backward, grad_scale, z_hat, codes, backward ? &commit_sum : nullptr);
+
+    const std::vector<float> dec_pos_rows = dec_pos->forward_indices(*pos_ids).to_host();
+    if (dec_pos_rows.size() != z_hat.size()) throw nn::Error("latent");
+    std::vector<float> dec_in = z_hat;
+    const int n = static_cast<int>(dec_in.size());
+    parallel_for(n, 1, [&](int i) { dec_in[static_cast<size_t>(i)] += dec_pos_rows[static_cast<size_t>(i)]; });
     nn::Tensor& input = hold(decoded, *ctx, {batch, config.seq_len, config.embed_dim});
-    upload(input, z_hat);
+    upload(input, dec_in);
     const nn::Tensor& logits = dec->forward(input);
     nn::LossResult loss = nn::sequence_cross_entropy(*ctx, logits, tokens, -100);
     CodecStep result;
     result.recon = loss.loss;
     result.cutoff = cutoff;
-    double sse = 0.0;
-    for (size_t i = 0; i < z.size(); ++i) {
-      const double diff = static_cast<double>(z[i]) - z_hat[i];
-      sse += diff * diff;
-    }
-    const float mse = static_cast<float>(sse / static_cast<double>(z.size()));
     result.vq = (config.commitment_cost + 1.f) * mse;
     result.loss = result.recon + result.vq;
     if (!backward) return result;
 
     loss.grad_logits.scale(grad_scale);
-    const std::vector<float> grad_hat = dec->backward(loss.grad_logits).to_host();
+    const nn::Tensor& grad_hat_dev = dec->backward(loss.grad_logits);
+    dec_pos->backward(grad_hat_dev);
+    const std::vector<float> grad_hat = grad_hat_dev.to_host();
     if (grad_hat.size() != z.size()) throw nn::Error("latent");
-    const float inv2 = grad_scale * 2.f / static_cast<float>(z.size());
+
+    const float commit_scale =
+        config.commitment_cost * grad_scale * 2.f / (static_cast<float>(z.size()) * static_cast<float>(cutoff));
     std::vector<float> grad_z(z.size());
-    std::vector<float> grad_code(z.size());
-    const int n = static_cast<int>(z.size());
-    const float commit = config.commitment_cost;
     parallel_for(n, 1, [&](int i) {
       const size_t k = static_cast<size_t>(i);
-      const float diff = z[k] - z_hat[k];
-      grad_z[k] = grad_hat[k] + commit * inv2 * diff;
-      grad_code[k] = grad_hat[k] + inv2 * (z_hat[k] - z[k]);
+      grad_z[k] = grad_hat[k] + commit_scale * commit_sum[k];
     });
     const int dim = config.embed_dim;
-    for (int level = cutoff - 1; level >= 0; --level) {
-      const int ell = config.levels[static_cast<size_t>(level)];
-      std::vector<float> rows(static_cast<size_t>(batch) * static_cast<size_t>(ell) * static_cast<size_t>(dim));
-      upsample_adjoint(grad_code.data(), batch, config.seq_len, dim, ell, rows.data());
-      nn::Tensor slot(*ctx, {batch, ell, dim});
-      upload(slot, rows);
-      books[static_cast<size_t>(level)]->backward(slot);
-    }
-    nn::Tensor grad_in(*ctx, {batch, config.seq_len, dim});
+    nn::Tensor& grad_in = hold(enc_grad_in, *ctx, {batch, config.seq_len, dim});
     upload(grad_in, grad_z);
-    const std::vector<float> grad_sum = enc->backward(grad_in).to_host();
-    nn::Tensor grad_emb(*ctx, {batch, config.seq_len, dim});
-    upload(grad_emb, grad_sum);
-    tok->backward(grad_emb);
-    pos->backward(grad_emb);
+    const nn::Tensor& grad_emb_dev = enc->backward(grad_in);
+    tok->backward(grad_emb_dev);
+    pos->backward(grad_emb_dev);
     ctx->synchronize();
     return result;
   }
@@ -225,8 +280,14 @@ struct Codec::Impl {
   std::vector<int64_t> decode(const std::vector<float>& z_hat, int batch) {
     const int64_t need = checked_count(batch, config.seq_len, config.embed_dim);
     if (static_cast<int64_t>(z_hat.size()) != need) throw std::invalid_argument("latent");
+    ensure_positions(batch);
+    const std::vector<float> dec_pos_rows = dec_pos->forward_indices(*pos_ids).to_host();
+    if (dec_pos_rows.size() != z_hat.size()) throw nn::Error("latent");
+    std::vector<float> dec_in = z_hat;
+    const int n = static_cast<int>(dec_in.size());
+    parallel_for(n, 1, [&](int i) { dec_in[static_cast<size_t>(i)] += dec_pos_rows[static_cast<size_t>(i)]; });
     nn::Tensor& input = hold(decoded, *ctx, {batch, config.seq_len, config.embed_dim});
-    upload(input, z_hat);
+    upload(input, dec_in);
     const std::vector<float> logits = dec->forward(input).to_host();
     const int vocab = config.vocab_size;
     const int64_t rows = static_cast<int64_t>(batch) * config.seq_len;
@@ -253,7 +314,8 @@ struct Codec::Impl {
     const int dim = config.embed_dim;
     const int64_t need = checked_count(batch, config.seq_len, dim);
     if (static_cast<int64_t>(z_hat.size()) != need || ids == nullptr) throw std::invalid_argument("latent");
-    const std::vector<float> table = books[static_cast<size_t>(level)]->parameters()[0].value->to_host();
+    std::vector<float> scratch_table;
+    const std::vector<float>& table = host_table(level, scratch_table, nullptr);
     std::vector<float> gathered(static_cast<size_t>(batch) * static_cast<size_t>(ell) * static_cast<size_t>(dim));
     gather_rows(table.data(), ids, batch * ell, config.codebook_size, dim, gathered.data());
     std::vector<float> up(z_hat.size());
@@ -262,16 +324,33 @@ struct Codec::Impl {
     parallel_for(n, 1, [&](int i) { z_hat[static_cast<size_t>(i)] += up[static_cast<size_t>(i)]; });
   }
 
+  int nearest_level_code(int level, const float* vec) const {
+    if (level < 0 || level >= static_cast<int>(config.levels.size())) throw std::invalid_argument("level");
+    if (vec == nullptr) throw std::invalid_argument("latent");
+    std::vector<float> scratch_table;
+    const std::vector<float>* norm2 = nullptr;
+    const std::vector<float>& table = host_table(level, scratch_table, &norm2);
+    return nearest_code(vec, table.data(), norm2->data(), config.codebook_size, config.embed_dim);
+  }
+
   nn::Context* ctx = nullptr;
   CodecConfig config;
+  bool training = true;
   std::unique_ptr<nn::Embedding> tok;
   std::unique_ptr<nn::Embedding> pos;
   std::unique_ptr<Trunk> enc;
+  std::unique_ptr<nn::Embedding> dec_pos;
   std::unique_ptr<Trunk> dec;
   std::vector<std::unique_ptr<nn::Embedding>> books;
   std::optional<nn::IndexTensor> pos_ids;
   std::optional<nn::Tensor> embedded;
   std::optional<nn::Tensor> decoded;
+  std::optional<nn::Tensor> enc_grad_in;
+  std::vector<std::optional<nn::IndexTensor>> book_ids;
+  std::vector<std::optional<nn::Tensor>> book_grads;
+  mutable std::vector<std::vector<float>> cached_tables;
+  mutable std::vector<std::vector<float>> cached_norm2;
+  mutable std::vector<bool> cached_valid;
 };
 
 Codec::Codec(nn::Context& ctx, const CodecConfig& config, uint32_t seed)
@@ -299,13 +378,16 @@ std::vector<std::vector<int64_t>> Codec::encode(const nn::IndexTensor& tokens) {
   const std::vector<float> z = impl_->encode_z(tokens);
   std::vector<float> z_hat;
   std::vector<std::vector<int64_t>> codes;
-  impl_->quantize(z, tokens.shape()[0], static_cast<int>(impl_->config.levels.size()), false, z_hat, codes);
+  impl_->quantize(z, tokens.shape()[0], static_cast<int>(impl_->config.levels.size()), false, 0.f, z_hat, codes,
+                  nullptr);
   return codes;
 }
 
-std::vector<int64_t> Codec::decode(const std::vector<float>& z_hat, int batch) {
-  return impl_->decode(z_hat, batch);
-}
+std::vector<float> Codec::encode_latent(const nn::IndexTensor& tokens) { return impl_->encode_z(tokens); }
+
+int Codec::nearest_level_code(int level, const float* vec) const { return impl_->nearest_level_code(level, vec); }
+
+std::vector<int64_t> Codec::decode(const std::vector<float>& z_hat, int batch) { return impl_->decode(z_hat, batch); }
 
 void Codec::add_level(std::vector<float>& z_hat, int level, const int64_t* ids, int batch) const {
   impl_->add_level(z_hat, level, ids, batch);
@@ -356,6 +438,7 @@ Codec Codec::load(nn::Context& ctx, const std::filesystem::path& path) {
   Codec codec(ctx, config, 1);
   reader.into(codec.parameters());
   reader.done();
+  codec.impl_->invalidate_cache();
   return codec;
 }
 

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <random>
 #include <string>
+#include <vector>
 
 namespace ncm {
 
@@ -19,6 +20,7 @@ class Corpus {
 
  private:
   std::string text_;
+  std::vector<size_t> boundaries_;
 };
 
 }  // namespace ncm

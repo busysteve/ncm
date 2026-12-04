@@ -61,16 +61,15 @@ void upsample_adjoint(const float* grad_seq, int batch, int seq, int dim, int el
 void codebook_norm2(const float* table, int vocab, int dim, float* norm2);
 
 // Smaller index wins a tie, so the same vector and table always pick the same code.
+// Omits constant ||row||^2 to avoid redundant work and cancellation error.
 inline int nearest_code(const float* row, const float* table, const float* norm2, int vocab, int dim) {
-  float row_norm = 0.f;
-  for (int d = 0; d < dim; ++d) row_norm += row[d] * row[d];
   int best = 0;
   float best_dist = std::numeric_limits<float>::infinity();
   for (int v = 0; v < vocab; ++v) {
     const float* entry = table + static_cast<int64_t>(v) * dim;
     float dot = 0.f;
     for (int d = 0; d < dim; ++d) dot += row[d] * entry[d];
-    const float dist = row_norm + norm2[v] - 2.f * dot;
+    const float dist = norm2[v] - 2.f * dot;
     if (dist < best_dist) {
       best_dist = dist;
       best = v;

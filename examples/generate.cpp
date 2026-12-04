@@ -22,6 +22,7 @@ int main(int argc, char** argv) {
     nn::Context ctx;
     ncm::Codec codec = ncm::Codec::load(ctx, dir / "codec.bin");
     ncm::ConceptModel model = ncm::ConceptModel::load(ctx, dir / "model.bin");
+    ncm::require_pair(codec.config(), model.config());
     ncm::SampleConfig sample;
     sample.batch_size = 1;
     sample.temperature = 0.8f;
