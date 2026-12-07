@@ -13,6 +13,8 @@ namespace ncm_example {
 struct FitRequest {
   float lr = 3e-4f;
   float min_lr = 3e-5f;
+  ncm::LrSchedule lr_schedule = ncm::LrSchedule::Cosine;
+  int steps_per_epoch = 0;
   float weight_decay = 0.1f;
   int batch_size = 4;
   int codec_steps = 0;
@@ -31,6 +33,8 @@ inline ncm::TrainConfig make_config(const FitRequest& request, int steps, const 
   ncm::TrainConfig config;
   config.learning_rate = request.lr;
   config.min_lr = request.min_lr;
+  config.lr_schedule = request.lr_schedule;
+  config.steps_per_epoch = request.steps_per_epoch;
   config.batch_size = request.batch_size;
   config.max_steps = steps;
   config.grad_accum_steps = request.grad_accum_steps;

@@ -6,13 +6,24 @@
 #include "nn/optim.hpp"
 
 #include <csignal>
+#include <cstdint>
 #include <filesystem>
 
 namespace ncm {
 
+enum class LrSchedule {
+  Cosine,
+  ConstantAnneal,
+};
+
 struct TrainConfig {
   float learning_rate = 3e-4f;
   float min_lr = 3e-5f;
+  LrSchedule lr_schedule = LrSchedule::Cosine;
+  // Steps in one pass over the corpus. 0 computes it from the corpus passed to
+  // CodecTrainer or ConceptTrainer. Positive values are used for epoch display
+  // and ConstantAnneal's final-epoch decay window.
+  int steps_per_epoch = 0;
   int batch_size = 4;
   int max_steps = 100;
   // First step fit runs. 1-based, and at most max_steps.
@@ -29,6 +40,12 @@ struct TrainConfig {
 };
 
 void validate(const TrainConfig& config);
+
+// Steps in one pass over corpus_bytes at the given batch shape.
+int steps_per_epoch(int64_t corpus_bytes, int batch_size, int grad_accum_steps, int seq_len);
+
+// 1-based epoch for a 1-based step.
+int epoch_at(int step, int steps_per_epoch);
 
 // step is 1-based. This is the schedule fit uses.
 float learning_rate_at(const TrainConfig& config, int step);

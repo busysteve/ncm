@@ -5,15 +5,20 @@
 
 #include "nn/context.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
+#include <limits>
 #include <optional>
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -23,7 +28,10 @@ void handle_signal(int) { g_stop = 1; }
 
 struct Options {
   std::filesystem::path json;
-  std::filesystem::path chatml;
+  std::filesystem::path chatml_file;
+  std::filesystem::path files;
+  std::filesystem::path dir;
+  bool chatml = false;
   std::filesystem::path out;
   std::string preset = "tiny";
   std::optional<int> layers;
@@ -34,7 +42,11 @@ struct Options {
   bool resume_model = false;
   int batch = 4;
   int codec_steps = 200;
+  bool codec_steps_set = false;
+  std::optional<int> codec_epochs;
   int steps = 200;
+  bool steps_set = false;
+  std::optional<int> epochs;
   int accum = 1;
   int warmup = 0;
   int log_every = 10;
@@ -42,6 +54,7 @@ struct Options {
   float lr = 3e-4f;
   float min_lr = 3e-5f;
   bool min_lr_set = false;
+  bool lr_anneal = false;
   float wd = 0.1f;
   float clip = 1.f;
   uint32_t seed = 1;
@@ -49,7 +62,7 @@ struct Options {
 
 // A frozen codec still has to be the checkpoint the model was trained with.
 bool codec_from_checkpoint(const Options& opt) {
-  return opt.resume_codec || (opt.resume_model && opt.codec_steps == 0);
+  return opt.resume_codec || (opt.resume_model && !opt.codec_epochs.has_value() && opt.codec_steps == 0);
 }
 
 bool same_codec(const ncm::CodecConfig& a, const ncm::CodecConfig& b) {
@@ -81,9 +94,11 @@ bool same_model(const ncm::ModelConfig& a, const ncm::ModelConfig& b) {
 
 void usage() {
   std::fputs(
-      "usage: train_data (--json FILE | --chatml FILE) --out DIR [options]\n"
+      "usage: train_data (--json FILE | --chatml FILE | --files LIST | --dir DIR) --out DIR [options]\n"
       "  --json FILE         dialogue JSON or JSON lines\n"
-      "  --chatml FILE       ChatML documents. A blank line separates them.\n"
+      "  --chatml [FILE]     ChatML file, or with --files/--dir parse each file as ChatML\n"
+      "  --files LIST        one path per line (# comments and blank lines ignored)\n"
+      "  --dir DIR           recurse DIR and read every regular file in sorted order\n"
       "  --out DIR           directory for codec.bin and model.bin\n"
       "  --preset NAME       tiny, small, medium, or base (default tiny)\n"
       "  --layers N          generator layers (default: the preset)\n"
@@ -94,17 +109,84 @@ void usage() {
       "  --resume-model      continue model.bin already in --out\n"
       "  --batch N           windows per step (default 4)\n"
       "  --codec-steps N     codec updates (default 200, 0 keeps a resumed codec)\n"
+      "  --codec-epochs N    train codec for N epochs instead of --codec-steps\n"
       "  --steps N           generator updates (default 200, 0 keeps a resumed model)\n"
+      "  --epochs N          train generator for N epochs instead of --steps\n"
       "  --accum N           windows per update (default 1)\n"
       "  --warmup N          linear warmup steps (default 0)\n"
       "  --log-every N       print every Nth step (default 10)\n"
       "  --ckpt-every N      save every Nth step (default 100)\n"
       "  --lr FLOAT          peak learning rate (default 3e-4)\n"
-      "  --min-lr FLOAT      cosine floor (default one tenth of --lr)\n"
+      "  --min-lr FLOAT      learning-rate floor (default one tenth of --lr)\n"
+      "  --lr-anneal         hold --lr constant after warmup until the last epoch,\n"
+      "                      then linearly anneal to --min-lr\n"
       "  --wd FLOAT          AdamW decay (default 0.1)\n"
       "  --clip FLOAT        gradient clip, 0 skips it (default 1)\n"
       "  --seed N            window order and new weights (default 1)\n",
       stdout);
+}
+
+std::string trim(std::string line) {
+  while (!line.empty() && std::isspace(static_cast<unsigned char>(line.back()))) line.pop_back();
+  std::size_t i = 0;
+  while (i < line.size() && std::isspace(static_cast<unsigned char>(line[i]))) ++i;
+  return line.substr(i);
+}
+
+std::vector<std::filesystem::path> read_list(const std::filesystem::path& list_path) {
+  std::ifstream in(list_path);
+  if (!in) throw std::invalid_argument("files");
+  const std::filesystem::path base = list_path.parent_path();
+  std::vector<std::filesystem::path> paths;
+  std::string line;
+  while (std::getline(in, line)) {
+    line = trim(std::move(line));
+    if (line.empty() || line[0] == '#') continue;
+    std::filesystem::path path(line);
+    if (path.is_relative()) path = base / path;
+    if (!std::filesystem::is_regular_file(path)) throw std::invalid_argument(path.string());
+    paths.push_back(std::move(path));
+  }
+  if (paths.empty()) throw std::invalid_argument("files");
+  return paths;
+}
+
+// Every regular file under root, in lexicographic path order. A symlink is
+// skipped, and a directory symlink is not followed.
+std::vector<std::filesystem::path> read_dir(const std::filesystem::path& root) {
+  if (!std::filesystem::is_directory(root)) throw std::invalid_argument("dir");
+  std::vector<std::filesystem::path> paths;
+  const std::filesystem::recursive_directory_iterator end;
+  for (std::filesystem::recursive_directory_iterator it(root); it != end; ++it) {
+    if (it->is_symlink()) {
+      it.disable_recursion_pending();
+      continue;
+    }
+    if (!it->is_regular_file()) continue;
+    paths.push_back(it->path());
+  }
+  if (paths.empty()) throw std::invalid_argument("dir");
+  std::sort(paths.begin(), paths.end());
+  return paths;
+}
+
+bool is_json_path(const std::filesystem::path& path) {
+  std::string ext = path.extension().string();
+  for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return ext == ".json" || ext == ".jsonl";
+}
+
+std::string read_raw_file(const std::filesystem::path& path) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in) throw std::invalid_argument(path.string());
+  in.seekg(0, std::ios::end);
+  const std::streamoff n = in.tellg();
+  if (n <= 0) throw std::invalid_argument(path.string());
+  in.seekg(0);
+  std::string text(static_cast<std::size_t>(n), '\0');
+  in.read(text.data(), n);
+  if (!in) throw std::invalid_argument(path.string());
+  return text;
 }
 
 Options parse(int argc, char** argv) {
@@ -117,7 +199,14 @@ Options parse(int argc, char** argv) {
     } else if (arg == "--json") {
       opt.json = ncm_example::need(argc, argv, i, "json");
     } else if (arg == "--chatml") {
-      opt.chatml = ncm_example::need(argc, argv, i, "chatml");
+      opt.chatml = true;
+      if (i + 1 < argc && argv[i + 1][0] != '-') {
+        opt.chatml_file = argv[++i];
+      }
+    } else if (arg == "--files") {
+      opt.files = ncm_example::need(argc, argv, i, "files");
+    } else if (arg == "--dir") {
+      opt.dir = ncm_example::need(argc, argv, i, "dir");
     } else if (arg == "--out") {
       opt.out = ncm_example::need(argc, argv, i, "out");
     } else if (arg == "--preset") {
@@ -138,8 +227,14 @@ Options parse(int argc, char** argv) {
       opt.batch = ncm_example::parse_int(ncm_example::need(argc, argv, i, "batch"), "batch", 1);
     } else if (arg == "--codec-steps") {
       opt.codec_steps = ncm_example::parse_int(ncm_example::need(argc, argv, i, "codec_steps"), "codec_steps", 0);
+      opt.codec_steps_set = true;
+    } else if (arg == "--codec-epochs") {
+      opt.codec_epochs = ncm_example::parse_int(ncm_example::need(argc, argv, i, "codec_epochs"), "codec_epochs", 1);
     } else if (arg == "--steps") {
       opt.steps = ncm_example::parse_int(ncm_example::need(argc, argv, i, "steps"), "steps", 0);
+      opt.steps_set = true;
+    } else if (arg == "--epochs") {
+      opt.epochs = ncm_example::parse_int(ncm_example::need(argc, argv, i, "epochs"), "epochs", 1);
     } else if (arg == "--accum") {
       opt.accum = ncm_example::parse_int(ncm_example::need(argc, argv, i, "accum"), "grad_accum_steps", 1);
     } else if (arg == "--warmup") {
@@ -153,6 +248,8 @@ Options parse(int argc, char** argv) {
     } else if (arg == "--min-lr") {
       opt.min_lr = ncm_example::parse_float(ncm_example::need(argc, argv, i, "min_lr"), "min_lr");
       opt.min_lr_set = true;
+    } else if (arg == "--lr-anneal") {
+      opt.lr_anneal = true;
     } else if (arg == "--wd") {
       opt.wd = ncm_example::parse_float(ncm_example::need(argc, argv, i, "wd"), "weight_decay");
     } else if (arg == "--clip") {
@@ -163,17 +260,28 @@ Options parse(int argc, char** argv) {
       throw std::invalid_argument(ncm_example::flag_name(arg));
     }
   }
-  if (!opt.json.empty() && !opt.chatml.empty()) throw std::invalid_argument("chatml");
-  if (opt.json.empty() && opt.chatml.empty()) throw std::invalid_argument("json");
+  if (!opt.json.empty() && opt.chatml) throw std::invalid_argument("chatml");
+  if (!opt.json.empty() && !opt.files.empty()) throw std::invalid_argument("files");
+  if (!opt.json.empty() && !opt.dir.empty()) throw std::invalid_argument("dir");
+  if (!opt.files.empty() && !opt.dir.empty()) throw std::invalid_argument("dir");
+  if (!opt.chatml_file.empty() && (!opt.files.empty() || !opt.dir.empty())) throw std::invalid_argument("chatml");
+  if (opt.chatml && opt.chatml_file.empty() && opt.files.empty() && opt.dir.empty()) {
+    throw std::invalid_argument("chatml");
+  }
+  if (opt.json.empty() && !opt.chatml && opt.files.empty() && opt.dir.empty()) throw std::invalid_argument("json");
   if (opt.out.empty()) throw std::invalid_argument("out");
+  if (opt.codec_epochs && opt.codec_steps_set) throw std::invalid_argument("codec_epochs");
+  if (opt.epochs && opt.steps_set) throw std::invalid_argument("epochs");
   if (!opt.min_lr_set) opt.min_lr = opt.lr / 10.f;
+  const bool codec_runs = opt.codec_epochs.has_value() || opt.codec_steps > 0;
+  const bool model_runs = opt.epochs.has_value() || opt.steps > 0;
   // A new codec would not match a model loaded from the last checkpoint.
-  if (opt.resume_model && !opt.resume_codec && opt.codec_steps > 0) throw std::invalid_argument("resume-codec");
-  if (opt.codec_steps < 1 && opt.steps < 1) throw std::invalid_argument("steps");
-  if (opt.codec_steps < 1 && !codec_from_checkpoint(opt)) throw std::invalid_argument("codec-steps");
-  if (opt.steps < 1 && !opt.resume_model) throw std::invalid_argument("steps");
-  if (opt.codec_steps > 0 && opt.warmup > opt.codec_steps) throw std::invalid_argument("warmup");
-  if (opt.steps > 0 && opt.warmup > opt.steps) throw std::invalid_argument("warmup");
+  if (opt.resume_model && !opt.resume_codec && codec_runs) throw std::invalid_argument("resume-codec");
+  if (!codec_runs && !model_runs) throw std::invalid_argument("steps");
+  if (!codec_runs && !codec_from_checkpoint(opt)) throw std::invalid_argument("codec-steps");
+  if (!model_runs && !opt.resume_model) throw std::invalid_argument("steps");
+  if (!opt.codec_epochs && opt.codec_steps > 0 && opt.warmup > opt.codec_steps) throw std::invalid_argument("warmup");
+  if (!opt.epochs && opt.steps > 0 && opt.warmup > opt.steps) throw std::invalid_argument("warmup");
   return opt;
 }
 
@@ -192,9 +300,30 @@ int main(int argc, char** argv) {
     if (opt.resume_model && !std::filesystem::is_regular_file(model_file)) throw std::invalid_argument("resume-model");
     std::string text;
     std::size_t turns = 0;
-    if (!opt.chatml.empty()) {
-      if (!std::filesystem::is_regular_file(opt.chatml)) throw std::invalid_argument("chatml");
-      const ncm::ChatMLCorpus corpus = ncm::load_chatml(opt.chatml);
+    std::vector<std::filesystem::path> paths;
+    if (!opt.files.empty() || !opt.dir.empty()) {
+      paths = !opt.dir.empty() ? read_dir(opt.dir) : read_list(opt.files);
+      for (const std::filesystem::path& path : paths) {
+        if (opt.chatml) {
+          const ncm::ChatMLCorpus part = ncm::load_chatml(path);
+          if (!text.empty()) text.push_back('\n');
+          text += part.text;
+          turns += part.turns;
+        } else if (is_json_path(path)) {
+          const ncm::Dialogue dialogue = ncm::load_dialogue(path);
+          const std::string part = ncm::dialogue_text(dialogue);
+          if (!text.empty() && text.back() != '\n') text.push_back('\n');
+          text += part;
+          turns += dialogue.turns.size();
+        } else {
+          const std::string part = read_raw_file(path);
+          if (!text.empty() && text.back() != '\n') text.push_back('\n');
+          text += part;
+        }
+      }
+    } else if (!opt.chatml_file.empty()) {
+      if (!std::filesystem::is_regular_file(opt.chatml_file)) throw std::invalid_argument("chatml");
+      const ncm::ChatMLCorpus corpus = ncm::load_chatml(opt.chatml_file);
       text = corpus.text;
       turns = corpus.turns;
     } else {
@@ -205,6 +334,50 @@ int main(int argc, char** argv) {
     }
     ncm::Spec spec = ncm::presets::named(opt.preset);
     apply_model_size(spec, opt);
+    ncm::Corpus corpus(text);
+
+    const int spe = ncm::steps_per_epoch(static_cast<int64_t>(corpus.text().size()), opt.batch, opt.accum,
+                                         spec.codec.seq_len);
+    int codec_steps = opt.codec_steps;
+    if (opt.codec_epochs) {
+      const int64_t want = static_cast<int64_t>(*opt.codec_epochs) * static_cast<int64_t>(spe);
+      if (want > static_cast<int64_t>(std::numeric_limits<int>::max())) {
+        throw std::invalid_argument("codec_epochs");
+      }
+      codec_steps = static_cast<int>(want);
+    }
+    int model_steps = opt.steps;
+    if (opt.epochs) {
+      const int64_t want = static_cast<int64_t>(*opt.epochs) * static_cast<int64_t>(spe);
+      if (want > static_cast<int64_t>(std::numeric_limits<int>::max())) {
+        throw std::invalid_argument("epochs");
+      }
+      model_steps = static_cast<int>(want);
+    }
+    if (codec_steps > 0 && opt.warmup > codec_steps) throw std::invalid_argument("warmup");
+    if (model_steps > 0 && opt.warmup > model_steps) throw std::invalid_argument("warmup");
+
+    ncm_example::FitRequest fit;
+    fit.lr = opt.lr;
+    fit.min_lr = opt.min_lr;
+    fit.lr_schedule = opt.lr_anneal ? ncm::LrSchedule::ConstantAnneal : ncm::LrSchedule::Cosine;
+    fit.steps_per_epoch = spe;
+    fit.weight_decay = opt.wd;
+    fit.batch_size = opt.batch;
+    fit.codec_steps = codec_steps;
+    fit.model_steps = model_steps;
+    fit.grad_accum_steps = opt.accum;
+    fit.warmup_steps = opt.warmup;
+    fit.log_every = opt.log_every;
+    fit.ckpt_every = opt.ckpt_every;
+    fit.grad_clip_norm = opt.clip;
+    fit.codec_path = codec_file;
+    fit.model_path = model_file;
+    fit.stop_flag = &g_stop;
+    if (!std::isfinite(opt.wd) || opt.wd < 0.f) throw std::invalid_argument("weight_decay");
+    if (fit.codec_steps > 0) ncm::validate(ncm_example::make_config(fit, fit.codec_steps, fit.codec_path));
+    if (fit.model_steps > 0) ncm::validate(ncm_example::make_config(fit, fit.model_steps, fit.model_path));
+
     std::filesystem::create_directories(opt.out);
 
     nn::Context ctx;
@@ -222,41 +395,25 @@ int main(int argc, char** argv) {
     } else {
       model.emplace(ctx, spec.model, opt.seed);
     }
-    ncm::Corpus corpus(text);
 
+    if (!paths.empty()) std::printf("files %zu\n", paths.size());
     std::printf("turns %zu\n", turns);
     std::printf("bytes %zu\n", text.size());
     std::printf("preset %s\n", opt.preset.c_str());
     std::printf("seq_len %d\n", codec->config().seq_len);
+    std::printf("steps_per_epoch %d\n", spe);
+    if (opt.codec_epochs) std::printf("codec_epochs %d (%d steps)\n", *opt.codec_epochs, codec_steps);
+    if (opt.epochs) std::printf("epochs %d (%d steps)\n", *opt.epochs, model_steps);
     if (size_set(opt)) {
       std::printf("spec layers=%d d_model=%d heads=%d d_ff=%d\n", spec.model.num_layers, spec.model.d_model,
                   spec.model.num_heads, spec.model.d_ff);
     }
     if (load_codec) std::printf("codec resumed\n");
     if (opt.resume_model) std::printf("model resumed\n");
-    if (opt.codec_steps < 1) std::printf("codec frozen\n");
-    if (opt.steps < 1) std::printf("model frozen\n");
+    if (codec_steps < 1) std::printf("codec frozen\n");
+    if (model_steps < 1) std::printf("model frozen\n");
     std::fflush(stdout);
     std::mt19937 rng(opt.seed);
-
-    ncm_example::FitRequest fit;
-    fit.lr = opt.lr;
-    fit.min_lr = opt.min_lr;
-    fit.weight_decay = opt.wd;
-    fit.batch_size = opt.batch;
-    fit.codec_steps = opt.codec_steps;
-    fit.model_steps = opt.steps;
-    fit.grad_accum_steps = opt.accum;
-    fit.warmup_steps = opt.warmup;
-    fit.log_every = opt.log_every;
-    fit.ckpt_every = opt.ckpt_every;
-    fit.grad_clip_norm = opt.clip;
-    fit.codec_path = codec_file;
-    fit.model_path = model_file;
-    fit.stop_flag = &g_stop;
-    if (!std::isfinite(opt.wd) || opt.wd < 0.f) throw std::invalid_argument("weight_decay");
-    if (fit.codec_steps > 0) ncm::validate(ncm_example::make_config(fit, fit.codec_steps, fit.codec_path));
-    if (fit.model_steps > 0) ncm::validate(ncm_example::make_config(fit, fit.model_steps, fit.model_path));
 
     std::signal(SIGINT, handle_signal);
     std::signal(SIGTERM, handle_signal);

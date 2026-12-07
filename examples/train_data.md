@@ -63,6 +63,17 @@ The keeper rings the bell at dawn.<|im_end|>
 
 `sentence_extractor` writes that file. `chat --chatml` continues a model trained on it.
 
+## Files and directories
+
+`--files LIST` reads one file path per line instead of `--json` or `--chatml FILE`. Blank lines and lines starting with `#` are ignored, and relative paths are resolved from the directory containing `LIST`. `--dir DIR` recurses `DIR` and reads every regular file in lexicographic path order. Directory symlinks are not followed and file symlinks are skipped.
+
+With `--chatml` (without a filename), every file in `--files` or `--dir` is parsed as ChatML and joined with a blank line. Without `--chatml`, `.json` and `.jsonl` files are parsed as dialogue JSON and other regular files are read as raw text.
+
+```bash
+./build/train_data --dir data --chatml --out chat-run \
+  --preset small --codec-epochs 3 --epochs 5 --lr-anneal
+```
+
 ## Run
 
 ```bash
@@ -72,17 +83,18 @@ The keeper rings the bell at dawn.<|im_end|>
 
 `small` has a 128-byte window, which holds a short question and a short reply. `tiny` is 32 bytes. A full harbor question does not fit in `tiny`, so [`chat`](chat.md) on a tiny checkpoint needs a short line such as `Hi`. `medium` is 512 bytes. `base` is 1024 bytes. The host nearest-code search grows with the codebook, so `base` is the large preset.
 
-The run prints the turn count, the byte count, the preset, and `seq_len`, then a `codec` line and a `model` line. A resumed file adds `codec resumed` or `model resumed` after `seq_len`. A size flag adds `spec layers=<n> d_model=<n> heads=<n> d_ff=<n>` after `seq_len`. `--codec-steps 0` prints `codec frozen`. `--steps 0` prints `model frozen`. Steps use the same log as the library trainers. Each of those lines starts with the local time `YYYY-MM-DD hh:mm:ss.sss`. The last step writes both files, and `--ckpt-every` writes during the run. AdamW moments are not stored.
+The run prints `files` (when using `--files` or `--dir`), the turn count, the byte count, the preset, `seq_len`, and `steps_per_epoch` (`ceil(bytes / (batch * accum * seq_len))`), followed by `codec_epochs` / `epochs` when epoch flags are set, then a `codec` line and a `model` line. A resumed file adds `codec resumed` or `model resumed` after `seq_len`. A size flag adds `spec layers=<n> d_model=<n> heads=<n> d_ff=<n>` after `seq_len`. `--codec-steps 0` prints `codec frozen`. `--steps 0` prints `model frozen`. Steps use the same log as the library trainers. Each of those lines starts with the local time `YYYY-MM-DD hh:mm:ss.sss` followed by the 1-based `epoch`. The last step writes both files, and `--ckpt-every` writes during the run. AdamW moments are not stored.
 
 ```
 turns 2
 bytes 175
 preset small
 seq_len 128
+steps_per_epoch 1
 codec
-YYYY-MM-DD hh:mm:ss.sss step 10 loss ... recon ... lr ... grad_norm ...
+YYYY-MM-DD hh:mm:ss.sss epoch 10 step 10 loss ... recon ... lr ... grad_norm ...
 model
-YYYY-MM-DD hh:mm:ss.sss step 10 loss ... lr ... grad_norm ...
+YYYY-MM-DD hh:mm:ss.sss epoch 10 step 10 loss ... lr ... grad_norm ...
 wrote chat-run/codec.bin
 wrote chat-run/model.bin
 ```
@@ -124,12 +136,14 @@ A resumed model with a positive `--codec-steps` and no `--resume-codec` fails wi
 
 ## Flags
 
-`--out` is required, and so is one of `--json` or `--chatml`. `--help` prints the list and exits 0.
+`--out` is required, and so is one of `--json`, `--chatml FILE`, `--files`, or `--dir`. `--help` prints the list and exits 0.
 
 | Flag | Default | Role |
 |---|---|---|
 | `--json FILE` | | dialogue JSON |
-| `--chatml FILE` | | ChatML documents, instead of `--json` |
+| `--chatml [FILE]` | | ChatML file, or with `--files`/`--dir` parse each file as ChatML |
+| `--files LIST` | | file list, one path per line (`#` comments and blank lines ignored) |
+| `--dir DIR` | | recurse `DIR` and read every regular file in lexicographic order |
 | `--out DIR` | | directory for `codec.bin` and `model.bin` |
 | `--preset NAME` | `tiny` | `tiny`, `small`, `medium`, or `base`. A resumed file has to match it and the size flags |
 | `--layers N` | preset | generator layers, at least 1 |
@@ -139,14 +153,17 @@ A resumed model with a positive `--codec-steps` and no `--resume-codec` fails wi
 | `--resume-codec` | off | continue `codec.bin` already in `--out` |
 | `--resume-model` | off | continue `model.bin` already in `--out` |
 | `--batch N` | 4 | windows per step |
-| `--codec-steps N` | 200 | codec updates. `0` keeps a resumed codec |
-| `--steps N` | 200 | generator updates. `0` keeps a resumed model |
+| `--codec-steps N` | 200 | codec updates. `0` keeps a resumed codec (mutually exclusive with `--codec-epochs`) |
+| `--codec-epochs N` | off | train codec for `N` epochs (`N * steps_per_epoch` updates) instead of `--codec-steps` |
+| `--steps N` | 200 | generator updates. `0` keeps a resumed model (mutually exclusive with `--epochs`) |
+| `--epochs N` | off | train generator for `N` epochs (`N * steps_per_epoch` updates) instead of `--steps` |
 | `--accum N` | 1 | windows per update |
 | `--warmup N` | 0 | linear warmup steps, at most each stage length |
 | `--log-every N` | 10 | print every Nth step, `0` is silent |
 | `--ckpt-every N` | 100 | extra saves, `0` saves at the end |
 | `--lr FLOAT` | 3e-4 | peak learning rate |
-| `--min-lr FLOAT` | one tenth of `--lr` | cosine floor |
+| `--min-lr FLOAT` | one tenth of `--lr` | learning-rate floor |
+| `--lr-anneal` | off | hold `--lr` constant after warmup through epochs `1..(N-1)`, then linearly anneal to `--min-lr` over the final epoch |
 | `--wd FLOAT` | 0.1 | AdamW decay |
 | `--clip FLOAT` | 1 | gradient clip, `0` skips the clip |
 | `--seed N` | 1 | window order. A component that is not resumed uses it for its initial weights |
@@ -159,8 +176,12 @@ Errors print `train_data: <reason>` on stderr and the process exits 1.
 
 | Reason | Meaning |
 |---|---|
-| `json` | neither `--json` nor `--chatml` was passed, or `--json` is not a file or not dialogue JSON this program reads |
-| `chatml` | `--chatml` and `--json` are both set, the file is missing or empty, or it is not ChatML |
+| `json` | none of `--json`, `--chatml`, `--files`, or `--dir` was passed, or `--json` is not a file or not dialogue JSON this program reads |
+| `chatml` | `--chatml` conflicts with `--json` or combines a filename with `--files`/`--dir`, the file is missing or empty, or it is not ChatML |
+| `files` | `--files` is combined with `--json`, missing, empty, or names a missing path |
+| `dir` | `--dir` is combined with `--json` or `--files`, is not a directory, or has no regular files |
+| `codec_epochs` | `--codec-epochs` is below 1, combined with `--codec-steps`, or overflows `int` steps |
+| `epochs` | `--epochs` is below 1, combined with `--steps`, or overflows `int` steps |
 | `out` | `--out` is missing or is a file |
 | `preset` | the name is not `tiny`, `small`, `medium`, or `base`, or a resumed checkpoint does not match `--preset` and the size flags |
 | `layers` | `--layers` is below 1 |
