@@ -6,7 +6,7 @@ Build from the repository root. Requirements are in the [README](../README.md).
 
 ```bash
 ./build.sh opencl
-# or: ./build.sh cuda 75, ./build.sh amd, ./build.sh arc, ./build.sh agx
+# or: ./build.sh cuda 75, ./build.sh amd, ./build.sh arc, ./build.sh agx, ./build.sh cpu
 cmake --build build -j --target train_data
 ```
 
